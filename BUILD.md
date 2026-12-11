@@ -1,154 +1,72 @@
-# Docker build args configuration
+# Docker versions and builds
 
-- [Docker build args configuration](#docker-build-args-configuration)
-  - [Environment variables (`.env`)](#environment-variables-env)
-    - [Build-time versions (used as `ARG`s in Dockerfiles)](#build-time-versions-used-as-args-in-dockerfiles)
-    - [Runtime versions (used in docker-compose services)](#runtime-versions-used-in-docker-compose-services)
-  - [How it works](#how-it-works)
-    - [1. Dockerfile `ARG`s](#1-dockerfile-args)
-    - [2. Docker compose build args](#2-docker-compose-build-args)
-    - [3. Additional instances](#3-additional-instances)
-  - [Smart down-sampling (v2.1.1+)](#smart-down-sampling-v211)
-    - [Features](#features)
-    - [Configuration](#configuration)
-    - [Customization](#customization)
-    - [Monitoring](#monitoring)
-    - [3. Usage](#3-usage)
+Copy `.env.example` to `.env` and set your credentials and SolidFire MVIP. Docker Compose reads these version variables from `.env`; shell environment variables override them. The defaults below apply when the variables are unset.
 
+| Variable | Default | Used by |
+| --- | --- | --- |
+| `INFLUXDB3_VERSION` | `3.12.3` | Official InfluxDB Core image and utils CLI binary |
+| `INFLUXDB3_EXPLORER_VERSION` | `1.12.0` | Official Explorer image |
+| `VERSITY_S3GW_IMAGE` | `docker.io/versity/versitygw:v1.12.0` | Optional S3 overlay |
 
-This document explains how the SFC project uses environment variables and Docker build arguments for version management.
+`INFLUXDB3_BUILD_VERSION` and `VERSITY_S3GW_VERSION` no longer select versions. Remove them from older `.env` files. `PYTHON_VERSION`, `PYTHON_DIGEST`, `APSCHEDULER_VERSION`, and `AIOHTTP_VERSION` configure the SFC build; `GRAFANA_VERSION` selects the Grafana image. The default Python digest is for `linux/amd64`; other architectures require an appropriate `PYTHON_DIGEST` override.
 
-## Environment variables (`.env`)
+In `.env`, use separate new directories for data and tokens:
 
-The `.env` file contains both runtime and build-time configuration.
-
-Copy `.env.example` to `.env` and edit it. You mostly need to only change the credentials and SolidFire MVIP.
-
-### Build-time versions (used as `ARG`s in Dockerfiles)
-
-- `INFLUXDB3_BUILD_VERSION=3.9.0` - InfluxDB3 Core binary version for download
-- `VERSITY_S3GW_VERSION=1.7.0` - Versity S3 Gateway version (leave as is if you don't use S3 tiering)
-- `PYTHON_VERSION=3.15.0a7-alpine3.22` - Python base image version
-- `PYTHON_DIGEST=sha256:...` - Python image digest for extra security
-
-### Runtime versions (used in docker-compose services)
-
-- `INFLUXDB3_VERSION=3-core` - InfluxDB3 image tag (although we tend to build from scratch as that's the easiest way to automate admin account creation)
-- `GRAFANA_VERSION=latest` - Grafana image tag (if set, use 12.2 or newer due to TLS CA bug in previous versions)
-
-## How it works
-
-### 1. Dockerfile `ARG`s
-
-Each Dockerfile declares `ARG` variables with defaults:
-
-```dockerfile
-# s3/Dockerfile
-ARG VERSITY_S3GW_VERSION=1.7.0
-
-# influxdb/Dockerfile  
-ARG INFLUXDB3_BUILD_VERSION=3.9.0
-
-# sfc/Dockerfile
-ARG PYTHON_VERSION=3.15.0a7-alpine3.22
-ARG PYTHON_DIGEST=sha256:...
+```sh
+INFLUXDB_DATA_DIR=./data/influxdb312
+INFLUXDB_TOKEN_DIR=./data/influxdb_tokens312
 ```
 
-### 2. Docker compose build args
+For the default `INFLUXDB_UID=1000` and `INFLUXDB_GID=1000`, prepare them with:
 
-The `docker-compose.yaml` passes `.env` variables as build arguments:
-
-```yaml
-services:
-  s3:
-    build:
-      args:
-        VERSITY_S3GW_VERSION: ${VERSITY_S3GW_VERSION}
-        
-  influxdb:
-    build:
-      args:
-        INFLUXDB3_BUILD_VERSION: ${INFLUXDB3_BUILD_VERSION}
-        
-  sfc:
-    build:
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION}
-        PYTHON_DIGEST: ${PYTHON_DIGEST}
+```sh
+mkdir -p data/influxdb312 data/influxdb_tokens312
+sudo chown 1000:1000 data/influxdb312 data/influxdb_tokens312
+chmod 750 data/influxdb312 data/influxdb_tokens312
 ```
 
-### 3. Additional instances
+Both directories require owner write and execute permissions. The TLS key must also be readable by the configured UID. Certificates are mounted under `/etc/influxdb3/certs` because the official image's private home directory is not traversable by an overridden UID. The `utils` image's ownership of `/home/influx` does not affect these bind mounts.
 
-Additional instances of SFC Collector that use existing InfluxDB should be deployed manually, as everything else is already in place.
+Generate a session key once with `openssl rand -hex 32` and save its output as `SESSION_SECRET_KEY` in `.env`. Compose passes this to Explorer; adding it only to `.env` without the Compose environment entry is not enough. Keep the key private and unchanged across restarts and upgrades. An empty value uses ephemeral sessions; changing the key invalidates existing sessions.
 
-If you need to deploy multiple collectors in Docker Compose or Kubernetes, you may either add additional `sfc` services (e.g. `sfc-PROD`) or stand up stand-alone Docker Compose with only SFC collectors.
-
-Multiple collectors can use own databases on the same InfluxDB servers ('sfc-PROD', 'sfc-DR'), or share the same database (e.g. 'sfc') and use cluster name tags to query own measurements. InfluDB administrator may create one shared user token, or (better) multiple user tokens. Use InfluxDB Explorer or InfluxDB CLI in the `utils` container to do that.
-
-Note that if you don't have InfluxDB administrator key and use user or "named" key, you may need the administrator to create a database for you. SFC tries to create the specified database, but if token permissions aren't sufficient then it will fail to do that.
-
-## Smart down-sampling (v2.1.1+)
-
-SFC v2.2.3 includes an embedded smart data lifecycle management system using the official InfluxDB3 down-sampling plugin. This "stored procedures" architecture provides zero-dependency down-sampling with production defaults.
-
-There haven't been any requests for this, so it's no longer tested.
-
-### Features
-
-- Embedded plugin architecture: Official InfluxDB down-sampler embedded during container build
-- Production defaults: pre-configured for the critical table, `volume_performance` (adjust parameters if necessary)
-- Zero external dependencies: plugin runs locally using InfluxDB's bundled Python environment
-- Automatic table creation: target tables (e.g. `volume_performance_5m_auto`) created automatically
-- Transparent dashboard integration: reference dashboard provided to handle multiple resolutions seamlessly
-
-### Configuration
-
-Current active configuration (hardcoded in `influxdb3-entrypoint.sh`):
-
-- Three down-sampling schedules for key measurement built-in: `volume_performance` data older than 14 days down-sampled to 5-minute intervals (DS01), >30d->1h (DS02), >60d->1d (DS03)
-- Run schedule: Every 10 minutes for DS01, hourly for DS02, and daily for DS03
-- Target: `volume_performance` DS01 schedule creates `volume_performance_5m_auto`, DS02 uses that to create `volume_performance_1h_auto`, and DS03 uses DS02's table to create `volume_performance_1d_auto`
-- Aggregations: Operations (sum), Latency (avg), Utilization (avg)
-
-### Customization
-
-To modify down-sampling behavior (i.e. change schedules or add down-sampling for other measurements):
-
-1. Edit `influxdb/influxdb3-entrypoint.sh`
-2. Find `setup_downsampling_triggers()` function
-3. Modify the trigger parameters:
-   - Change threshold (and `target_measurement` name for easier orientation)
-   - Adjust interval
-   - Add additional layers/measurements
-4. Rebuild: `docker-compose down && docker-compose up -d --build influxdb`
-5. Adjust dashboards by following `dashboard-sql-downsampling.json` (for InfluxDB's SQL query language)
-
-Reference configuration and field mappings are documented in `influxdb/downsampling-config.yaml`.
-
-### Monitoring
-
-You maybe be able to use InfluxDB Explorer (in admin mode, which is the default for SFC) for some of this.
-
-```bash
-# Check target table creation
-docker-compose exec influxdb influxdb3 -t your_token -c "SHOW TABLES"
-
-# Verify data down-sampling (use the correct target measurement name)
-docker-compose exec influxdb influxdb3 -t your_token -c "SELECT COUNT(*) FROM volume_performance_5m_auto"
+```sh
+docker compose build sfc utils
+docker compose pull influxdb explorer
+docker compose up -d
 ```
 
-### 3. Usage
+You may need to run `sudo chown 1000:1000 data/explorer/db/sqlite.db` if InfluxDB Explorer can't get access to it.
 
-To build with custom versions:
+Changing the InfluxDB version requires rebuilding `utils`; Core and Explorer use upstream images directly. To run Versity as a separate, optional service:
 
-```bash
-# Option 1: Edit .env file
-vim .env
-
-# Option 2: Override at build time
-PYTHON_VERSION=3.15.0a7-alpine3.22 docker-compose build sfc
-
-# Option 3: Environment override
-export INFLUXDB3_BUILD_VERSION=3.9.0
-docker-compose build influxdb
+```sh
+docker compose -f docker-compose.yaml -f docker-compose.s3.yaml up -d
 ```
+
+The overlay does not change InfluxDB's local file storage to S3.
+
+## InfluxDB upgrades
+
+InfluxDB 3.10 migrates the catalog in one direction; 3.9 cannot read it afterward. Version 3.12 also prevents rollback to 3.11 without a catalog backup. Use a fresh data directory for a disposable trial or follow the
+[upstream upgrade instructions](https://docs.influxdata.com/influxdb3/core/admin/upgrade/) before starting on existing data.
+
+The Compose stack uses a preconfigured offline admin token. Before starting, create the configured data and token directories and ensure they and the InfluxDB TLS key are accessible to `INFLUXDB_UID` and `INFLUXDB_GID`
+(default `1000:1000`). For the default paths:
+
+```sh
+mkdir -p data/influxdb data/influxdb_tokens
+```
+
+Set the UID and GID in `.env` to match their owner where necessary. The bootstrap creates `admin.json` and `sfc.token` in the token directory before starting the server. They contain the same admin credential; keep both
+private and retain them across restarts. The recovery endpoint is not enabled. Older container logs may contain credentials and should also be protected.
+
+An existing database from the previous bootstrap has no `admin.json`. The new bootstrap refuses to start against existing data or an old token in that case; it does not delete or migrate them. To start fresh, set
+`INFLUXDB_DATA_DIR` and `INFLUXDB_TOKEN_DIR` to new empty directories in `.env` and create those directories before starting. Migrate credentials explicitly if existing data must be retained.
+
+## Downsampling
+
+Automatic downsampling is disabled. The former custom plugin used `INSERT INTO`, which Core 3.12.3 rejects. `influxdb/downsampling-config.yaml` records the former schedules for a future replacement; it is not loaded by Core.
+
+## Additional collectors
+
+Additional collectors can connect to an existing InfluxDB deployment using their own databases and tokens. Configure the database, TLS CA, and token for each collector; database creation requires appropriate admin permissions.

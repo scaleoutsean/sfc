@@ -47,7 +47,7 @@ os.environ["PYTHONWARNINGS"] = "default"
 
 # =============== default vars ================================================
 
-VERSION = '2.2.3'
+VERSION = '2.2.7'
 
 # Create reporting-only admin user with read-only access to the SolidFire API.
 # Modify these five variables to match your environment if you want hardcoded
@@ -1955,9 +1955,8 @@ async def create_database_v3(INFLUX_DB):
                 else:
                     logging.warning(f"Could not list databases after {max_retries} attempts: {e}. Will attempt to create database.")
             
-            # Use the correct InfluxDB3 API endpoint and payload format (from working code)
             url = f'https://{INFLUX_HOST}:{INFLUX_PORT}/api/v3/configure/database'
-            payload = {"name": INFLUX_DB}
+            payload = {"db": INFLUX_DB}
             
             headers = {
                 'Authorization': f'Bearer {INFLUXDB3_AUTH_TOKEN}',
@@ -1975,7 +1974,7 @@ async def create_database_v3(INFLUX_DB):
             try:
                 async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session:
                     async with session.post(url, headers=headers, json=payload) as r:
-                        if r.status == 201:
+                        if r.status in (200, 201):
                             logging.info(f"Database '{INFLUX_DB}' created successfully")
                             return True
                         elif r.status == 409:
@@ -2441,8 +2440,9 @@ if __name__ == '__main__':
         description="Collects SolidFire metrics and sends them to InfluxDB.",
         epilog="Author: @scaleoutSean\nhttps://github.com/scaleoutsean/sfc\nLicense: the Apache License 2.0"
     )
-    parser.add_argument('-m', '--mvip', nargs='?', const=1, type=str, default='', required=False,
-                        help='MVIP or FQDN of SolidFire cluster from which metrics should be collected.')
+    parser.add_argument('-m', '--mvip', nargs='?', const=1, type=str,
+                        default=os.environ.get('SF_MVIP', SF_MVIP), required=False,
+                        help='MVIP or FQDN of SolidFire cluster. Default: SF_MVIP environment variable or ' + SF_MVIP)
     parser.add_argument(
         '-u',
         '--username',
@@ -2751,6 +2751,7 @@ if __name__ == '__main__':
         logging.info(f'Running in container - {cert_count} CA certificate(s) specified. Certificate handling should be done via Dockerfile or volume mounts')
 
     # The below works for SolidFire 12.5, 12.7 or a higher v12
+    SF_MVIP = args.mvip
     SF_JSON_PATH = '/json-rpc/12.5/'
     SF_URL = 'https://' + SF_MVIP
     SF_POST_URL = SF_URL + SF_JSON_PATH

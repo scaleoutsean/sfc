@@ -356,7 +356,7 @@ def create_explorer_config():
     fullchain_path = dest / "fullchain.pem"  # Alternative format for Explorer
     
     # If already present, skip
-    if key_path.exists() and cert_path.exists():
+    if key_path.exists() and cert_path.exists() and not FORCE_REGENERATE:
         logging.info("Explorer TLS key and certificate already exist. Skipping generation.")
         # Still create fullchain.pem if it doesn't exist
         if not fullchain_path.exists():
@@ -623,6 +623,12 @@ if __name__ == "__main__":
     elif args.service == "influxdb":
         create_influxdb_config()
         copy_ca_to_all()
+    elif args.service == "explorer":
+        create_explorer_config()
+        _write_bytes_file(
+            pathlib.Path("./certs/explorer/ca.crt"),
+            pathlib.Path("./certs/_master/ca.crt").read_bytes(),
+        )
     elif args.service == "grafana":
         create_grafana_config()
         create_explorer_config()

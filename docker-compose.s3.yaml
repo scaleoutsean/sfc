@@ -1,0 +1,54 @@
+services:
+  s3:
+    image: ${VERSITY_S3GW_IMAGE:-docker.io/versity/versitygw:v1.12.0}
+    entrypoint: ["/bin/sh", "-ec"]
+    environment:
+      VGW_CORS_ALLOW_ORIGIN: ${VGW_CORS_ALLOW_ORIGIN:-https://localhost:9443}
+      VGW_WEBUI_GATEWAYS: ${VGW_WEBUI_GATEWAYS:-https://localhost:8443}
+    command:
+      - |
+        if [ "${S3_WEBUI_ENABLED:-false}" = "true" ]; then
+          exec versitygw \
+            --access "${S3_ACCESS_KEY}" \
+            --secret "${S3_SECRET_KEY}" \
+            --iam-dir /data/vers \
+            --webui 0.0.0.0:7443 \
+            --webui-cert /certs/s3.crt \
+            --webui-key /certs/s3.key \
+            --cert /certs/s3.crt \
+            --key /certs/s3.key \
+            --port 0.0.0.0:7070 \
+            posix --versioning-dir /data/vers /data/gw
+        else
+          exec versitygw \
+            --access "${S3_ACCESS_KEY}" \
+            --secret "${S3_SECRET_KEY}" \
+            --iam-dir /data/vers \
+            --cert /certs/s3.crt \
+            --key /certs/s3.key \
+            --port 0.0.0.0:7070 \
+            posix --versioning-dir /data/vers /data/gw
+        fi
+    container_name: s3
+    restart: unless-stopped
+    volumes:
+      - ./certs/s3:/certs:ro
+      - ./data/vers:/data/vers
+      - ./data/gw:/data/gw
+      - ./certs/_master/ca.crt:/certs/ca.crt:ro
+    ports:
+      - "127.0.0.1:${S3_PORT:-8443}:7070"
+      - "127.0.0.1:${S3_WEBUI_PORT:-9443}:7443"
+    networks:
+      sfc:
+        ipv4_address: ${S3_IP}
+
+  utils:
+    environment:
+      S3_SETUP_ENABLED: "true"
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_CA_BUNDLE: /etc/influxdb3/certs/ca.crt
+      AWS_DEFAULT_REGION: us-east-1
+      S3_ENDPOINT: https://s3:7070
+      BUCKET: ${S3_BUCKET}

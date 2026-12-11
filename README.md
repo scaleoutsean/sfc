@@ -5,7 +5,7 @@
     - [Requirements](#requirements)
   - [Quick start](#quick-start)
     - [SFC in containers](#sfc-in-containers)
-    - ['influxdb' container](#influxdb-container)
+    - [`influxdb` container](#influxdb-container)
     - [`utils` container](#utils-container)
   - [`explorer` container](#explorer-container)
   - [`s3` container](#s3-container)
@@ -29,15 +29,19 @@
   - [History of SFC](#history-of-sfc)
   - [License and Trademarks](#license-and-trademarks)
 
-SFC is a metrics and (limited) configuration collection script for SolidFire storage systems running Element OS v12.5 or newer minor releases.
+SFC is a stack for metrics and (limited) configuration collection script for SolidFire storage systems running Element OS v12.5 (or newer).
 
 ## Architecture
 
 ![SFC architecture](./images/sfc-architecture.svg)
 
-You may use existing InfluxDB 3 instance or deploy new one based on standard Docker Compose or Kubernetes templates for InfluxDB 3. SFC uses InfluxDB v3 with default configuration.
+SFC is the first monitoring tool for NetApp products with a built-in MCP server that offers natural language queries (InfluxDB Explorer) and optional S3 tiering to S3. If you use [SolidFire MCP Server](https://github.com/scaleoutsean/solidfire-mcp-server), you can expand it with [SCHEMA](./SCHEMA.md) to get insights into performance trends
 
-Grafana has to be user-provided and dashboards created once InfluxDB is added as Grafana data source. See [dashboards](./docs/dashboards.md) for help with that.
+It is lightweight, with minimal dependencies and maximum value.
+
+You may use existing InfluxDB 3 Core instance or deploy new one based on standard Docker Compose or Kubernetes templates for InfluxDB 3. SFC uses InfluxDB v3 with default configuration parameters.
+
+Grafana has to be user-provided and dashboards created once InfluxDB is added as Grafana data source. See [dashboards](./docs/dashboards.md) for help with that and where to get sample dashboards.
 
 ### Requirements
 
@@ -61,16 +65,19 @@ SFC only ever `read`s and `list`s SolidFire API objects and doesn't attempt to c
 
 **NOTE:** InfluxDB 3 defaults to port 8181 regardless of whether it's accessible over HTTP or HTTPS. `sfc.py` uses **`https://`** to connect to InfluxDB.
 
-Create a read-only (Reporting permissions) cluster admin account on SolidFire (see in [Security](#security) if you don't know how).
+Create a read-only (Reporting permissions) cluster admin account on SolidFire (see in [Security](README.md#security-notes) if you don't know how).
 
 If using existing InfluxDB, ask the admin for access to a new `sfc` database. By default InfluxDB 3.3 allows creation of new databases to admin token bearers and SFC automatically creates one if it does not exist, so you don't have to do anything in InfluxDB if you deploy your own using default container settings for InfluxDB 3 - just make sure InfluxDB is running with a valid TLS certificate, reachable by SFC and that the InfluxDB API token is good. If InflxuDB is set to not allow database creation or the API token isn't allowed, then SFC will err as database won't be created and sending metrics to a non-existing database can't work.
 
 Then download, install and run SFC:
 
 ```sh
-# release v2.0.0 uses InfluxDB 1; v2.1.0+ use InfluxDB + optional S3 tiering
-git clone -b v2.2.3 https://github.com/scaleoutsean/sfc/
+git clone -b v2.2.7 https://github.com/scaleoutsean/sfc/
 cd sfc/sfc
+
+cp .env.example .env 
+# edit .env 
+
 python3 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install -r requirements.txt
@@ -82,7 +89,7 @@ API_TOKEN="api...."
 python3 ./sfc.py --mvip 192.168.1.30 -u monitor -p ******* -ih s146.datafabric.lan -it $API_TOKEN -ip 8181 -id sfc
 ```
 
-Try `--log-level DEBUG` if you get stuck or describe your problem in Discussions here.
+See [BUILD](./BUILD.md) for more, or try `--log-level DEBUG` if you get stuck or describe your problem in Discussions here.
 
 **Non-containerized** (easier) installation: install SFC's dependencies with Python pip (see `sfc/requirements.txt`), make sure the TLS certificates on SolidFire and InfluxDB are acceptable to host where Python runs (use curl or something to check) and run `sfc.py -h`.
 
@@ -106,7 +113,7 @@ SFC verifies SolidFire TLS certificates by default. As a temporary workaround on
 Pre-built containers **will not work** by default if your SolidFire and InfluxDB don't have valid public TLS certificates or don't load them when they run. In such cases this below cannot work unless you build the containers yourself and include at least your CA into container image.
 
 ```sh
-docker run --name=sfc docker.io/scaleoutsean/sfc:v2.2.3 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
+docker run --name=sfc docker.io/scaleoutsean/sfc:v2.2.7 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
 ```
 
 For the entire stack (InfluxDB, SFC...), prepare `.env` file and certificates:
@@ -121,14 +128,21 @@ For the entire stack (InfluxDB, SFC...), prepare `.env` file and certificates:
 # Alternatively, if you want to copy by yourself or the SolidFire TLS can be validated:
 # python3 certs/_master/gen_ca_tls_certs.py --service all --download-solidfire-cert no
 
-# Docker services can't start without TLS certificates, so use the above or BOYCerts and copy to appropriate paths 
+# Create the configured InfluxDB data and token directories first.
+mkdir -p data/influxdb data/influxdb_tokens
+# Docker services can't start without TLS certificates.
 docker compose up 
-# IMPORTANT:
-# Watch the influxdb DB log for API token and store it carefully because it can't be recovered (any v3, as of 3.9.0).
-# It should be saved on disk as well, but just in case. Also, you can remove it from disk and load from secrets or other place.
 ```
 
-Versity S3 Gateway now uses the upstream image (`docker.io/versity/versitygw:latest`) directly, including Web UI support.
+InfluxDB uses local file storage. Versity S3 Gateway is optional and is not
+started by the default Compose file. To start it separately with the stack:
+
+```sh
+docker compose -f docker-compose.yaml -f docker-compose.s3.yaml up -d
+```
+
+The overlay uses the upstream `VERSITY_S3GW_IMAGE` and does not configure
+InfluxDB to use S3.
 
 - S3 API listens on `127.0.0.1:${S3_PORT}` (container port `7070`).
 - Web UI listens on `127.0.0.1:${S3_WEBUI_PORT}` (container port `7443`) when enabled.
@@ -136,30 +150,10 @@ Versity S3 Gateway now uses the upstream image (`docker.io/versity/versitygw:lat
 - `S3_WEBUI_ENABLED=false` is the default in `.env.example` to reduce accidental exposure.
 - If Web UI login reports CORS errors, set `VGW_CORS_ALLOW_ORIGIN` to your exact UI origin (for example `https://localhost:9443`).
 
-### 'influxdb' container
+### `influxdb` container
 
-InfluxDB 3 is still tricky to set up for production. It was much worse, but now they have a "dev mode" setup that makes it easy to recover admin access.
-
-The SFC stack does not use dev mode. When you start InfluxDB, it will attempt to create these tokens. Watch the logs and store them carefully. You may see something like this.
-
-```sh
-influxdb3-core  | SFC token creation response: 
-influxdb3-core  | New token created successfully!
-influxdb3-core  | 
-influxdb3-core  | Token: apiv3_IjuyiyyuFKbdz6umEucgv81XMOJ2ssvXCnlswBlICf6OHnQ0EAGKvNHNgDE3fc-3lygCLHpvvS4QCbyJOgybmg
-influxdb3-core  | HTTP Requests Header: Authorization: Bearer apiv3_IjuyiyyuFKbdz6umEucgv81XMOJ2ssvXCnlswBlICf6OHnQ0EAGKvNHNgDE3fc-3lygCLHpvvS4QCbyJOgybmg
-influxdb3-core  | 
-influxdb3-core  | IMPORTANT: Store this token securely, as it will not be shown again.
-```
-
-The token is supposed to appear here:
-
-```sh
-$ cat ./data/influxdb_tokens/sfc.token
-apiv3_R79qmWdX1AOIQ14JtjNNJSkDrNj2UhGvvajlOYSQAbR2RP519Aj24MqC2f73UVjBg_ir3FaB6QBwjRP7mV1-MQ
-```
-
-Alternatively, set up own InfluxDB 3 from scratch and you don't have to care about this.
+The official Core image starts with a
+[preconfigured offline admin token](https://docs.influxdata.com/influxdb3/core/admin/tokens/admin/preconfigured/). The bootstrap creates `admin.json` and `sfc.token` in the configured token directory; both contain the same sensitive admin credential. Keep them private and preserve them across restarts. See [BUILD.md](./BUILD.md) for directory permissions, existing-data precautions, rollback limits, and disabled down-sampling.
 
 ### `utils` container
 
@@ -167,8 +161,12 @@ It isn't required, so it doesn't have to be started and may even be removed to l
 
 Its purpose is for convenient administration and troubleshooting of InfluxDB 3. We may use it from inside or outside. Example:
 
+The `influxdb3` command reads the mounted token automatically and uses the
+configured HTTPS endpoint and CA. See [utility instructions](./utils-container/readme.txt)
+for canonical container paths, SQL API examples, and optional S3 setup.
+
 ```sh
-$ docker-compose exec utils bash -c 'TOKEN=$(cat /influxdb_tokens/sfc.token) && /home/influx/.influxdb/influxdb3 query -H https://influxdb:8181 --token $TOKEN --database sfc "SHOW TABLES" | head -10'
+$ docker compose exec utils influxdb3 query --database sfc "SHOW TABLES"
 +---------------+--------------------+-------------------------------------+------------+
 | table_catalog | table_schema       | table_name                          | table_type |
 +---------------+--------------------+-------------------------------------+------------+
@@ -187,17 +185,22 @@ InfluxDB 3 UI is a very nice UI for InfluxDB 3 Core. By default, Docker Compose 
 
 ![TLS required](./images/sfc-influxdb-explorer.png)
 
-If TLS certificates are correctly deployed and Explorer container then built and started, connect to `https://influxdb:8181` (not `localhost`, and not `:8086`) in the same Docker Compose stack. You'll need that (or other) valid token from your InfluxDB instance.
+Explorer 1.12 runs as the configured `EXPLORER_UID` and `EXPLORER_GID` (default `1000:1000`) and requires a readable TLS private key and writable database directory. Older root-owned Explorer database files may need their ownership adjusted before upgrading; see the
+[Explorer upgrade instructions](https://docs.influxdata.com/influxdb3/explorer/install/upgrade/).
+
+Older version 1 TLS certificates are rejected; use a version 3 certificate. To regenerate only the Explorer certificate using the existing CA, run `python3 certs/_master/gen_ca_tls_certs.py --service explorer --force-regenerate --download-solidfire-cert no`. With TLS configured, connect Explorer to `https://influxdb:8181` (not `http`, not `localhost`, not `:8086`) and provide an InfluxDB token (see `.env` for your `INFLUXDB_TOKEN_DIR` and use `sfc.token` for non-administrator access, e.g. `cat data/influxdb_tokens312/sfc.token`).
 
 ![Configure SFC](./images/sfc-influxdb-explorer_configured.png)
 
+The default URL is: `https://127.0.0.1:28443/` (change `EXPLORER_IP` and `EXPLORER_PORT` in `.env` to modify).
+
 ## `s3` container
 
-InfluxDB isn't setup to tier to S3, but it can be with only minor configuration changes. See InfluxDB documentation for the instructions about using S3.
+InfluxDB isn't setup to tier to S3, but it can be with only minor configuration changes. See the InfluxDB 3 Core documentation for the instructions about using S3.
 
 Note that `.env.example` has placeholder credentials. To protect S3, Web UI is disabled by default (`S3_WEBUI_ENABLED=false`) and S3 serves only on `127.0.0.1:<S3_PORT>`. Update placeholder credentials and adjust S3 service ports in Docker Compose if you need to use S3 API and Web UI from remote hosts.
 
-If `s3` container is started, it comes with pre-created `influxdb` bucket, so all it takes to set up tiering is a change in InfluxDB configuration.
+When the overlay is enabled, the `utils` container attempts to create the configured bucket. Configuring InfluxDB to use it requires separate changes.
 
 ![Versity S3 Gateway UI](./images/sfc-s3-web-ui.png)
 
@@ -214,7 +217,7 @@ Collects SolidFire metrics and sends them to InfluxDB.
 
 options:
   -h, --help            show this help message and exit
-  -m, --mvip [MVIP]     MVIP or FQDN of SolidFire cluster from which metrics should be collected.
+  -m, --mvip [MVIP]     MVIP or FQDN of SolidFire cluster. Default: SF_MVIP environment variable or 192.168.1.34
   -u, --username USERNAME
                         username for SolidFire array. Default: SF_USERNAME
   -p, --password PASSWORD
@@ -399,16 +402,16 @@ Notes:
 
 InfluxDB 3 offers several ways to help with data retention:
 
-- Data tiering (available since v3.0). Use any S3 bucket that works with InfluxDB 3. Versity S3 Gateway is included and v2.1.0 features automatic setup of S3 tiering. v2.1.1 reverts to making this optional but Versity S3 Gateway remains in the stack for users with large database requirements
-- Down-sampling (enabled by default for volume performance table since SFC v2.1.1)
+- S3-compatible storage is optional; the Versity overlay does not automatically configure InfluxDB to use it.
+- The legacy volume-performance downsampling triggers need repair for InfluxDB Core 3.12.3; see [BUILD.md](./BUILD.md).
 
 Other than that, SFC v2 aims to save resources. Usually SFC idles using 50MB RAM (resident memory size) and 1% of CPU.
 
-InfluxDB itself requires north of 1.5 GB RAM for data cache. Data gets quickly evacuated to S3, so local disk consumption is tiny and limited to cache. If you don't want to use S3, simply change InfluxDB object store configuration to `file`.
+InfluxDB itself requires north of 1.5 GB RAM for data cache. The default configuration stores data locally; size the disk accordingly.
 
 My single-node SolidFire cluster with close to 30 volumes is fairly representative of many 4-node SolidFire clusters used in NetApp HCI environments. Most have 4 SolidFire nodes (low frequency of collection and fewer metrics than my environment), but many have fewer "(VMware) data stores" i.e. volumes (high-frequency of collection and more metrics).
 
-For most users SFC v2.1.0+ shouldn't use more than 200 MB per day. SFC v2.1.1 with SolidFire Demo VM (40 volumes) adds around 30 MB/day using 60s high-frequency interval and - thanks to down-sampling for volume performance table, which one can expand to other tables, 8 weeks of data shouldn't take more than two-three weeks of daily amount.
+Storage use depends on the number of volumes and collection intervals. A SolidFire Demo VM with 40 volumes and a 60-second high-frequency interval previously produced approximately 30 MB/day.
 
 ## About SFC stack
 
@@ -416,19 +419,11 @@ If you wonder what's what in `docker-compose.yaml`:
 
 - `influxdb` - InfluxDB 3 Core, exposed on a secure port (HTTPS, 8181) and protected from anonymous access. It stores data on local disk
 - `sfc` - SolidFire Collector. Does not provide service on any port
-- `s3` - Versity S3 Gateway service can be used by InfluxDB 3 Core as its back-end tier for almost all data. You can tier InfluxDB data to another place if you want. It is exposed on the host (HTTPS, port 8443) but protected from anonymous access. If you don't use it, you may remove or disable this container
-- `utils` - container with AWS and InfluxDB utilities if you need to troubleshoot any server. It pre-loads S3 and InfluxDB credentials, but you may remove it if you don't want that around. It does not provide service on any port.
+- `s3` - optional Versity S3 Gateway service in `docker-compose.s3.yaml`; its API is bound to host loopback by default.
+- `utils` - AWS and InfluxDB utilities for troubleshooting. S3 initialization runs only with the S3 overlay. It does not provide service on any port.
 - `grafana` - just for testing and prototyping, with no pre-loaded dashboards. It uses (**HTTPS**, 3000) by default. Users are expected to use own Grafana and connect to InfluxDB on host using HTTPS/8181
 
-```sh
-$ docker compose ps 
-NAME             IMAGE                COMMAND                  SERVICE    CREATED         STATUS         PORTS
-grafana          grafana:latest       "/run.sh"                grafana    3 hours ago     Up 3 seconds   0.0.0.0:3000->3000/tcp, :::3000->3000/tcp
-influxdb3-core   influxdb:3-core      "/home/influx/influx…"   influxdb   4 seconds ago   Up 3 seconds   0.0.0.0:8181->8181/tcp, :::8181->8181/tcp
-s3               versitys3gw:latest   "/entrypoint.sh"         s3         4 hours ago     Up 4 hours     0.0.0.0:8443->7070/tcp, [::]:8443->7070/tcp
-sfc              sfc-sfc              "python /home/sfcuse…"   sfc        4 hours ago     Up 4 hours     
-utils            sfc-utils            "/entrypoint.sh tail…"   utils      4 hours ago     Up 4 hours   
-```
+Use `docker compose ps` to inspect the running services.
 
 ## Screenshots and demos
 

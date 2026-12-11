@@ -1,0 +1,295 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_SFC",
+      "label": "SFC SQL datasource",
+      "description": "Select your InfluxDB datasource configured for SQL and database sfc.",
+      "type": "datasource",
+      "pluginId": "influxdb",
+      "pluginName": "InfluxDB"
+    }
+  ],
+  "__requires": [
+    {"type": "grafana", "id": "grafana", "name": "Grafana", "version": "12.2.0"},
+    {"type": "datasource", "id": "influxdb", "name": "InfluxDB", "version": "1.0.0"},
+    {"type": "panel", "id": "timeseries", "name": "Time series", "version": ""},
+    {"type": "panel", "id": "stat", "name": "Stat", "version": ""},
+    {"type": "panel", "id": "table", "name": "Table", "version": ""}
+  ],
+  "annotations": {"list": []},
+  "description": "SFC reference dashboard for InfluxDB 3 Core SQL. Uses raw measurements, not downsampled tables. Optional measurements and replication-mode fields are excluded.",
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 3,
+      "title": "Cluster faults",
+      "description": "Last reported count per severity and cluster in each interval.",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 7, "w": 24, "x": 0, "y": 0},
+      "interval": "1m",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none", "decimals": 0, "min": 0,
+          "custom": {"drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 5, "spanNulls": false}
+        },
+        "overrides": [
+          {"matcher": {"id": "byRegexp", "options": "^warning.*"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
+          {"matcher": {"id": "byRegexp", "options": "^error.*"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]},
+          {"matcher": {"id": "byRegexp", "options": "^critical.*"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "dark-red"}}]},
+          {"matcher": {"id": "byRegexp", "options": "^best_practices.*"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]}
+        ]
+      },
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"cluster\", LAST_VALUE(warning ORDER BY time) AS warning, LAST_VALUE(\"error\" ORDER BY time) AS error, LAST_VALUE(critical ORDER BY time) AS critical, LAST_VALUE(\"bestPractices\" ORDER BY time) AS best_practices FROM cluster_faults WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) GROUP BY 1, \"cluster\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Cluster capacity - recent IO size",
+      "description": "Mean cluster_recent_io_size per interval. This table identifies clusters with its name tag.",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 7, "w": 12, "x": 0, "y": 7},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"name\" AS cluster, AVG(cluster_recent_io_size) AS recent_io_size FROM cluster_capacity WHERE $__timeFilter(time) AND \"name\" IN (${cluster:sqlstring}) GROUP BY 1, \"name\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Cluster - normalized IOPS",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 7, "w": 12, "x": 12, "y": 7},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "iops", "min": 0, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"name\" AS cluster, AVG(normalized_iops) AS normalized_iops FROM cluster_performance WHERE $__timeFilter(time) AND \"name\" IN (${cluster:sqlstring}) GROUP BY 1, \"name\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Nodes - CPU utilization",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 7, "w": 12, "x": 0, "y": 14},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"cluster\", \"id\" AS node_id, AVG(cpu) AS cpu FROM node_performance WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) GROUP BY 1, \"cluster\", \"id\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "Nodes - network utilization",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 7, "w": 12, "x": 12, "y": 14},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"cluster\", \"id\" AS node_id, AVG(network_utilization_cluster) AS cluster_network, AVG(network_utilization_storage) AS storage_network FROM node_performance WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) GROUP BY 1, \"cluster\", \"id\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Tenants - volume count per account",
+      "description": "Last reported volume count per account in each interval.",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 8, "w": 16, "x": 0, "y": 21},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "none", "decimals": 0, "min": 0, "custom": {"lineInterpolation": "stepAfter", "spanNulls": false}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"cluster\", \"id\" AS account_id, \"name\" AS account, LAST_VALUE(volume_count ORDER BY time) AS volume_count FROM accounts WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) GROUP BY 1, \"cluster\", \"id\", \"name\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Account ID-to-name mapping",
+      "description": "Latest sample per account within the selected time range; not a global LIMIT 1.",
+      "type": "table",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 21},
+      "fieldConfig": {"defaults": {}, "overrides": []},
+      "options": {"showHeader": true, "cellHeight": "sm"},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "table",
+          "rawSql": "WITH ranked AS (SELECT time, \"cluster\", \"id\", \"name\", volume_count, ROW_NUMBER() OVER (PARTITION BY \"cluster\", \"id\" ORDER BY time DESC) AS position FROM accounts WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring})) SELECT \"cluster\", \"id\" AS account_id, \"name\" AS account, volume_count, time AS last_seen FROM ranked WHERE position = 1 ORDER BY \"cluster\", account_id"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Volumes - latest actual IOPS",
+      "description": "Latest sample per volume within the selected time range.",
+      "type": "stat",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 5, "w": 24, "x": 0, "y": 29},
+      "fieldConfig": {"defaults": {"unit": "iops", "decimals": 0, "min": 0, "displayName": "${__field.labels.name} (${__field.labels.cluster}, ID ${__field.labels.id})"}, "overrides": []},
+      "options": {"reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto"},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT MAX(time) AS time, \"cluster\", \"id\", \"name\", LAST_VALUE(actual_iops ORDER BY time) AS actual_iops FROM volume_performance WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) AND \"name\" IN (${volume:sqlstring}) GROUP BY \"cluster\", \"id\", \"name\" ORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "Volumes - actual IOPS",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 34},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "iops", "min": 0, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"cluster\", \"id\", \"name\", AVG(actual_iops) AS actual_iops FROM volume_performance WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) AND \"name\" IN (${volume:sqlstring}) GROUP BY 1, \"cluster\", \"id\", \"name\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Volumes - zero blocks as percentage of volume blocks",
+      "description": "Latest zero_blocks / (zero_blocks + non_zero_blocks) per interval. A zero denominator returns NULL, not a division error.",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 7, "w": 12, "x": 0, "y": 42},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"cluster\", \"id\", \"name\", CAST(LAST_VALUE(zero_blocks ORDER BY time) AS DOUBLE) / NULLIF(LAST_VALUE(zero_blocks ORDER BY time) + LAST_VALUE(non_zero_blocks ORDER BY time), 0) AS zero_blocks_fraction FROM volume_performance WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) AND \"name\" IN (${volume:sqlstring}) GROUP BY 1, \"cluster\", \"id\", \"name\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "Volumes - async replication delay",
+      "description": "Last non-negative delay per interval. No data is normal when no selected volumes are async replication sources.",
+      "type": "timeseries",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 7, "w": 12, "x": 12, "y": 42},
+      "interval": "1m",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT $__dateBin(time) AS time, \"cluster\", \"id\", \"name\", LAST_VALUE(async_delay ORDER BY time) AS async_delay FROM volume_performance WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) AND \"name\" IN (${volume:sqlstring}) AND async_delay >= 0 GROUP BY 1, \"cluster\", \"id\", \"name\" ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Volumes - latest QoS policy ID",
+      "description": "Latest policy ID, never averaged. Zero means custom per-volume QoS rather than a QoS policy.",
+      "type": "stat",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 5, "w": 12, "x": 0, "y": 49},
+      "fieldConfig": {"defaults": {"unit": "none", "decimals": 0, "displayName": "${__field.labels.name} (${__field.labels.cluster}, ID ${__field.labels.id})"}, "overrides": []},
+      "options": {"reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto"},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT MAX(time) AS time, \"cluster\", \"id\", \"name\", LAST_VALUE(qos_policy_id ORDER BY time) AS qos_policy_id FROM volumes WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) AND \"name\" IN (${volume:sqlstring}) GROUP BY \"cluster\", \"id\", \"name\" ORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "title": "Volumes - latest burst IO credit (4 KiB operations)",
+      "description": "Latest burst credit per volume within the selected time range.",
+      "type": "stat",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 5, "w": 12, "x": 12, "y": 49},
+      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "min": 0, "displayName": "${__field.labels.name} (${__field.labels.cluster}, ID ${__field.labels.id})"}, "overrides": []},
+      "options": {"reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto"},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "time_series",
+          "rawSql": "SELECT MAX(time) AS time, \"cluster\", \"id\", \"name\", LAST_VALUE(burst_io_credit ORDER BY time) AS burst_io_credit FROM volume_performance WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) AND \"name\" IN (${volume:sqlstring}) GROUP BY \"cluster\", \"id\", \"name\" ORDER BY time"
+        }
+      ]
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": ["SFC", "InfluxDB 3", "SQL"],
+  "templating": {
+    "list": [
+      {
+        "name": "cluster", "label": "Cluster", "type": "query",
+        "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+        "query": {"refId": "InfluxVariableQueryEditor-VariableQuery", "query": "SELECT DISTINCT \"cluster\" FROM volume_performance ORDER BY \"cluster\""},
+        "definition": "SELECT DISTINCT \"cluster\" FROM volume_performance ORDER BY \"cluster\"",
+        "refresh": 1, "sort": 1, "multi": true, "includeAll": true,
+        "current": {"selected": true, "text": "All", "value": "$__all"},
+        "options": []
+      },
+      {
+        "name": "volume", "label": "Volume", "type": "query",
+        "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+        "query": {"refId": "InfluxVariableQueryEditor-VariableQuery", "query": "SELECT DISTINCT \"name\" FROM volume_performance WHERE \"cluster\" IN (${cluster:sqlstring}) ORDER BY \"name\""},
+        "definition": "SELECT DISTINCT \"name\" FROM volume_performance WHERE \"cluster\" IN (${cluster:sqlstring}) ORDER BY \"name\"",
+        "refresh": 1, "sort": 1, "multi": true, "includeAll": true,
+        "current": {"selected": true, "text": "All", "value": "$__all"},
+        "options": []
+      }
+    ]
+  },
+  "time": {"from": "now-6h", "to": "now"},
+  "timepicker": {"refresh_intervals": ["1m", "5m", "15m", "1h"]},
+  "timezone": "browser",
+  "title": "SFC - InfluxDB 3 SQL",
+  "uid": "sfc-core-sql",
+  "version": 1
+}

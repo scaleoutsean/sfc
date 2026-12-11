@@ -1,44 +1,34 @@
+ARG INFLUXDB3_VERSION=3.12.3
+FROM influxdb:${INFLUXDB3_VERSION}-core AS core
+
 FROM debian:trixie-slim
 ENV HOME=/home/influx
-ENV PATH="/home/influx/.influxdb:${PATH}"
+ENV INFLUXDB3_HOST_URL=https://influxdb:8181 \
+    INFLUXDB3_TLS_CA=/etc/influxdb3/certs/ca.crt \
+    INFLUXDB3_AUTH_TOKEN_FILE=/influxdb_tokens/sfc.token \
+    INFLUX_DB=sfc
 LABEL maintainer="@scaleoutSean"
 
-# Install python and awscli
 RUN apt-get update && \
-    apt-get install -y curl python3 python3-pip ca-certificates wget && \
-    rm -rf /usr/lib/python3.13/EXTERNALLY-MANAGED && \
-    pip3 install --no-cache-dir awscli && \
-    curl -fsSL https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc && \
+    apt-get install -y --no-install-recommends curl awscli ca-certificates && \
+    curl -fsSL https://github.com/scaleoutsean/minio-client/releases/download/v1.0.6/minio-client-x64 -o /usr/local/bin/mc && \
+    echo "e6461570edd08a8ebbad41183863c65d2aedd0ca12e69326dcc684a5122363c6  /usr/local/bin/mc" | sha256sum -c - && \
     chmod +x /usr/local/bin/mc && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p /home/influx/.influxdb && \
-    cd /home/influx/.influxdb && \
-    curl -sSL 'https://dl.influxdata.com/influxdb/releases/influxdb3-core-3.9.0_linux_amd64.tar.gz' -O && \
-    curl -sSL 'https://dl.influxdata.com/influxdb/releases/influxdb3-core-3.9.0_linux_amd64.tar.gz.sha256' -O && \
-    sha256sum -c influxdb3-core-3.9.0_linux_amd64.tar.gz.sha256 && \
-    rm influxdb3-core-3.9.0_linux_amd64.tar.gz.sha256 && \
-    tar -xf influxdb3-core-3.9.0_linux_amd64.tar.gz --strip-components=1 -C /home/influx/.influxdb && \
-    rm influxdb3-core-3.9.0_linux_amd64.tar.gz
+# Preserve the binary's relative lookup of its bundled Python runtime.
+COPY --from=core /usr/bin/influxdb3 /usr/bin/influxdb3
+COPY --from=core /usr/lib/influxdb3/ /usr/lib/influxdb3/
 
-# create influx system user and group, and fix permissions
-RUN groupadd --system influx || true && \
-    useradd --system --home-dir /home/influx --shell /bin/bash --create-home --gid influx influx || true && \
-    chown -R influx:influx /home/influx
-# set home environment to ensure Bash uses correct .bashrc
-ENV HOME=/home/influx
+RUN groupadd --system influx && \
+    useradd --system --home-dir /home/influx --shell /bin/bash --create-home --gid influx influx
 
-# copy entrypoint and set executable permissions as root
-COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY --chmod=755 entrypoint.sh /entrypoint.sh
+COPY --chmod=755 influxdb3.sh /usr/local/bin/influxdb3
 
-# Ensure any interactive bash shell loads InfluxDB env and alias
-RUN echo "shopt -s expand_aliases" >> /etc/bash.bashrc && \
-    echo "alias influx='influxdb3'" >> /etc/bash.bashrc && \
-    echo "[ -f /home/influx/setup.sh ] && source /home/influx/setup.sh" >> /etc/bash.bashrc
+RUN printf "\\nalias influx='influxdb3'\\nalias influx-cli='influxdb3'\\n" >> /etc/bash.bashrc
 
-# Switch to non-root and start entrypoint
 USER influx
 WORKDIR /home/influx
 ENTRYPOINT ["/entrypoint.sh"]
-
+CMD ["tail", "-f", "/dev/null"]

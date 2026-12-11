@@ -1,6 +1,7 @@
 # Change Log
 
 - [Change Log](#change-log)
+  - [Changes in v2.2.7](#changes-in-v227)
   - [Changes in v2.2.6](#changes-in-v226)
   - [Changes in v2.2.5](#changes-in-v225)
   - [Changes in v2.2.4](#changes-in-v224)
@@ -20,6 +21,13 @@
   - [Changes in .3](#changes-in-3)
   - [Changes in .v2](#changes-in-v2)
   - [Changes in .v1](#changes-in-v1)
+
+## Changes in v2.2.7
+
+- **BREAKING**: latest InfluxDB 3 Core is one-way upgrade. Make sure you backup your existing token and save some time for just-in-case local shell recovery
+- **BREAKING**: down-sampling plugin has been disabled because it needs updates to work with latest InfluxDB 3 Core. From feedback received (none), no one is using it, so it was dropped.
+- Fixes: SolidiFire Collector container wasn't reading `SF_MVIP` from `.env`
+- Updates: Versity Gateway v1.12.0, InfluxDB 3 Core v3.12.3, InfluxDB Explorer v1.12.0, SolidFire Collector base to Python 3.15.3-alpine3.25. `utils` container is now built with my `mc` client, since MinIO stopped maintaining their own in 2025 (there have been many CVEs in that client, Go and base OS since)
 
 ## Changes in v2.2.6
 
@@ -162,4 +170,3 @@
 ## Changes in .v1
 
 - Initial release
-

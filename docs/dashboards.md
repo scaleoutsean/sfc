@@ -2,9 +2,11 @@
 
 - [Dashboards](#dashboards)
   - [Grafana version](#grafana-version)
+    - [InfluxDB Query Language and Sample Dashboards](#influxdb-query-language-and-sample-dashboards)
     - [Querying InfluxDB 3 from the CLI](#querying-influxdb-3-from-the-cli)
     - [Grafana Data Source](#grafana-data-source)
-    - [Aliasing or replacing Grafana's labels](#aliasing-or-replacing-grafanas-labels)
+    - [SQL reference dashboard](#sql-reference-dashboard)
+    - [Aliasing or replacing Grafana's labels (InfluxQL)](#aliasing-or-replacing-grafanas-labels-influxql)
     - [Overcoming long updates of certain measurements](#overcoming-long-updates-of-certain-measurements)
     - [Add cluster or data source other variable to dashboard](#add-cluster-or-data-source-other-variable-to-dashboard)
   - [InfluxDB 3 down-sampling](#influxdb-3-down-sampling)
@@ -48,13 +50,24 @@
 
 ## Grafana version
 
-Grafana v12.2 was used in the development of SFC v2.1, but SFC has no dependencies or plugins that depend on Grafana 12 or its plugins.
+Grafana v12.2 was originally used in the development of SFC v2.1, but SFC has no dependencies or plugins that depend on Grafana 12 or its plugins.
 
 If reference dashboard or queries don't work with latest release of Grafana, please import the dashboard and try different panel settings or queries.
 
+### InfluxDB Query Language and Sample Dashboards
+
+InfluxDB 3 Core supports two SQL dialects:
+
+- Old **InfluxQL** from version 1 that is still very popular: if you use that in dashboards, set up InfluxDB **using InfluxQL** query language, and import [dashboard-influxql.json](./dashboard-influxql.json)
+- New **SQL** from version 3: use SQL query language in Grafana's Data Source setup for InfluxDB and consider importing [dashboard-sql.json](./dashboard-sql.json) to get started.
+
+Note that the InfluxQL dashboard sample is more complete because it was developed first and for longer.
+
+The SQL dashboard has only what can be see with a basic, single SolidFire cluster (without replication, for example), so it has fewer panels. **Recommendation:** if you're willing to spend a bit of time on customizing, use SQL. This document has examples of SQL queries for almost everything.
+
 ### Querying InfluxDB 3 from the CLI
 
-Since InfluxDB is running over HTTPS, you won't be able to connect to it with <https://localhost:8181> as TLS certificate won't match.
+Since InfluxDB is running over HTTPS, you won't be able to connect to it with <https://localhost:8181> as the TLS certificate won't match.
 
 Within a container in the same Docker Compose, use InfluxDB service name. Outside, use FQDN or hostname the TLS certificate was issued for. Example:
 
@@ -67,13 +80,7 @@ influxdb3 query --database sfc 'SELECT name,time FROM volume_performance ORDER B
 From the `utils` container:
 
 ```sh
-root@bda9d30b0ef1:/# cd /home/influx/.influxdb
-
-root@bda9d30b0ef1:/home/influx/.influxdb# pwd
-/home/influx/.influxdb
-
-root@bda9d30b0ef1:/home/influx/.influxdb# ./influxdb3 show databases -H https://influxdb:8181 \
-  --token "apiv3_Ghq" --tls-ca /s3_certs/ca.crt 
+influxdb3 show databases
 +---------------+
 | iox::database |
 +---------------+
@@ -85,28 +92,54 @@ root@bda9d30b0ef1:/home/influx/.influxdb# ./influxdb3 show databases -H https://
 From the shell using the `utils` container:
 
 ```sh
-docker compose exec utils bash -c "source /home/influxdb/setup.sh && influxdb3 query \
-   --database sfc --host https://influxdb:8181 'SELECT * FROM volume_performance LIMIT 5;'"
+docker compose exec utils influxdb3 query \
+   --database sfc 'SELECT * FROM volume_performance LIMIT 5;'
 ```
+
+The utility wrapper reads the mounted token and configured CA automatically.
 
 ### Grafana Data Source
 
-How to create an InfluxDB source in Grafana 12.2:
+How to create an InfluxDB source in Grafana 12.2+:
 
 - Go to `Sources` > `Add data source`
 - Pick `InfluxDB` and `SQL` query language (unless you prefer `InfluxQL` from InfluxDB v1, which is also available). `SQL` is the new default, so most examples will use that.
 - Give the new source a name such as `sfc` (for SolidFire Collector)
-- `HTTP` > `URL`: if InfluxDB is running on same OS, `https://hostname:8181`, if in Kubernetes or Docker Compose, you may use `https://influxdb:8181`, if elsewhere, then maybe `https://FQDN` or `https://some.host.com.org:58086`, etc.
+- `HTTP` > `URL`: if InfluxDB is running on same OS, `https://hostname:8181`, if connecting within a Kubernetes or Docker Compose stack, you may use `https://influxdb:8181`, if remotely, then maybe `https://FQDN` or `https://some.host.com.org:58086`, etc.
 - You must get a user-level API token from InfluxDB and paste that in Token (4)
 - Find and click `Save & Test`
 
 ![InfluxDB data source setup screen 1](../images/sfc-grafana-data-source-influxdb3-sql.png)
 
-### Aliasing or replacing Grafana's labels
+### SQL reference dashboard
+
+Import [dashboard-sql.json](./dashboard-sql.json) using **Dashboards > New > Import > Upload dashboard JSON file**. At the datasource prompt, select your existing InfluxDB datasource configured with **SQL** and database `sfc`. The datasource's display name need not be `sfc`; the database name and datasource name are separate settings. Import does not create or modify a datasource. No generator script or additional Grafana plugin is required.
+
+The dashboard has its own UID (`sfc-core-sql`), so it can coexist with the [InfluxQL dashboard](./dashboard-influxql.json). Reimporting with the same UID updates the SQL dashboard; choose a different UID in the import screen to keep a customized copy.
+
+This initial SQL translation has 13 panels covering the seven tables verified in the development database: `accounts`, `cluster_capacity`, `cluster_faults`, `cluster_performance`, `node_performance`, `volume_performance`, and `volumes`. It includes cluster faults, recent IO size, normalized IOPS, node CPU/network utilization, account lookup and volume counts, volume IOPS, zero-block ratio, async replication delay, QoS policy IDs, and burst credits.
+
+- **Cluster** and **Volume** selectors support multiple values and **All**. SQL-string interpolation handles quoting; there are no hardcoded cluster
+  names or volume IDs. Volume selection affects volume panels only.
+- Cluster names are discovered from `volume_performance`. The two cluster summary tables use their `name` tag as the cluster identifier.
+- Time-series queries use Grafana's `$__dateBin(time)` and `$__timeFilter(time)` macros. The default range is six hours, refresh is
+  one minute, and time buckets are at least one minute. Unlike InfluxQL `fill(null)`, SQL omits empty buckets; Grafana may connect adjacent points.
+  Missing samples are never replaced with fabricated zeros.
+- Latest-value panels select the last sample **within the selected range**. Account lookup returns one latest row per account, not one row globally.
+  QoS policy IDs are never averaged; zero-block division is floating-point and returns NULL for a zero denominator.
+- Account lookup is a table rather than the old bar gauge. Cluster, node,  account, and volume identifiers remain separate series labels, preventing
+  aggregation of identically named objects across clusters.
+- Missing optional measurements (efficiency, iSCSI sessions, histograms, sync jobs, instrumentation) and the absent `remote_replication_mode`
+  column are not referenced. **No data** for async delay is normal when no selected volumes are async replication sources.
+- Downsampling is not used. The legacy [generator](./generate-dashboard-actually-working.py) is not part of this import path and still assumes obsolete credentials, mounts, and  downsampling tables.
+
+All panel queries and both variable queries were checked through the running Grafana SQL datasource with All, single-value, and multiple/quoted-value substitutions.
+
+### Aliasing or replacing Grafana's labels (InfluxQL)
 
 Certain features of Grafana are hard to use.
 
-Personally I find the difficulty of aliasing data in labels the worst. Below in Account Efficiency there's an example on how to do that. The same general technique works for other metrics below. The Grafana Web site and Community have additional approaches and workarounds.
+Personally, I find the difficulty of aliasing data in labels the worst. Below in Account Efficiency there's an example on how to do that. The same general technique works for other metrics below. The Grafana Web site and Community have additional approaches and workarounds.
 
 ### Overcoming long updates of certain measurements
 
@@ -139,7 +172,8 @@ The reference dashboard has a cluster name variable, which can be useful if mult
 
 ## InfluxDB 3 down-sampling
 
-Down-sampling for `volume_performance` measurement is built into InluxDB container's startup script (`./influxdb/influxdb3-entrypoint.sh`).
+Automatic down-sampling is disabled. The former custom plugin used `INSERT INTO`, which Core 3.12.3 rejects. Do not rely on the down-sampled
+tables until a replacement has been tested.
 
 The tricky (annoying, actually) part is the way InfluxDB (as most other databases) does this is it creates a new table. So your existing dashboards can't query down-sampled data.
 
@@ -147,7 +181,7 @@ The tricky (annoying, actually) part is the way InfluxDB (as most other database
 
 Note that SFC v2.1.1 comes with three down-sampling policies for volume performance, while the reference dash-board covers only one (plus current data), so after two weeks you could add queries the other two: copy the reference panel and edit it to determine how to query data from tables from the other two down-sampling queries.
 
-Volume Performance is probably the only measurement which can benefit from down-sampling, so it is enabled by default.
+Volume performance is the main candidate for future downsampling, but automatic downsampling is disabled.
 
 ### Field aggregations
 
@@ -498,7 +532,7 @@ time                 activeSessions cluster drive_id iosInProgress lifeRemaining
 
 Active session metric exists on metadata disks, while the other three metrics included apply to all.
 
-One can't get meaningful lifeRemainingPercent and powerOnHours in a VM so I won't share a screenshots. In physical environments these may be useful for long-term maintenance.
+One can't get meaningful lifeRemainingPercent and powerOnHours in a SolidFire Demo VM, so I won't share a screenshot. In physical environments these may be useful for long-term maintenance.
 
 Note that lifeRemainingPercent really means (100-lifeRemainingPercent), i.e. it means the opposite from what it says. 15 means 85% remains. I didn't want to transform this value to (100-lifeRemainingPercent) in order to avoid confusion - the figure here is the same (misleading) number that you get from the SolidFire API.
 
