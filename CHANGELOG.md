@@ -26,6 +26,8 @@
 
 - **BREAKING**: latest InfluxDB 3 Core is one-way upgrade. Make sure you backup your existing token and save some time for just-in-case local shell recovery
 - **BREAKING**: down-sampling plugin has been disabled because it needs updates to work with latest InfluxDB 3 Core. From feedback received (none), no one is using it, so it was dropped.
+- Improved simplicity and security: eliminated the need to build two containers as we can switch to using upstream vendor images
+- Improved dashboards: SQL dashboard example, with documented database schema for easy access via MCP
 - Fixes: SolidiFire Collector container wasn't reading `SF_MVIP` from `.env`
 - Updates: Versity Gateway v1.12.0, InfluxDB 3 Core v3.12.3, InfluxDB Explorer v1.12.0, SolidFire Collector base to Python 3.15.3-alpine3.25. `utils` container is now built with my `mc` client, since MinIO stopped maintaining their own in 2025 (there have been many CVEs in that client, Go and base OS since)
 
