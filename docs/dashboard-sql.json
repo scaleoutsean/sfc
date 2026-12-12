@@ -17,7 +17,7 @@
     {"type": "panel", "id": "table", "name": "Table", "version": ""}
   ],
   "annotations": {"list": []},
-  "description": "SFC reference dashboard for InfluxDB 3 Core SQL. Uses raw measurements, not downsampled tables. Optional measurements and replication-mode fields are excluded.",
+  "description": "SFC reference dashboard for InfluxDB 3 Core SQL. Uses raw measurements, not downsampled tables. QoS policy configuration is shown when its measurement is available.",
   "editable": true,
   "graphTooltip": 1,
   "id": null,
@@ -257,6 +257,23 @@
           "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
           "editorMode": "code", "rawQuery": true, "format": "time_series",
           "rawSql": "SELECT MAX(time) AS time, \"cluster\", \"id\", \"name\", LAST_VALUE(burst_io_credit ORDER BY time) AS burst_io_credit FROM volume_performance WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring}) AND \"name\" IN (${volume:sqlstring}) GROUP BY \"cluster\", \"id\", \"name\" ORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "QoS policies - last observed",
+      "description": "Latest sample per cluster and policy ID within the selected time range. Deleted policies may remain visible and reused IDs can blur history; last seen is not proof of current configuration.",
+      "type": "table",
+      "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 54},
+      "fieldConfig": {"defaults": {}, "overrides": []},
+      "options": {"showHeader": true, "cellHeight": "sm"},
+      "targets": [
+        {
+          "refId": "A", "datasource": {"type": "influxdb", "uid": "${DS_SFC}"},
+          "editorMode": "code", "rawQuery": true, "format": "table",
+          "rawSql": "WITH ranked AS (SELECT time, \"cluster\", qos_policy_id, qos_policy_name, qos_policy_qos_min_iops, qos_policy_qos_max_iops, qos_policy_qos_burst_iops, ROW_NUMBER() OVER (PARTITION BY \"cluster\", qos_policy_id ORDER BY time DESC) AS position FROM qos_policies WHERE $__timeFilter(time) AND \"cluster\" IN (${cluster:sqlstring})) SELECT \"cluster\", qos_policy_name AS policy_name, qos_policy_id AS policy_id, qos_policy_qos_min_iops AS min_iops, qos_policy_qos_max_iops AS max_iops, qos_policy_qos_burst_iops AS burst_iops, time AS last_seen FROM ranked WHERE position = 1 ORDER BY \"cluster\", policy_id"
         }
       ]
     }

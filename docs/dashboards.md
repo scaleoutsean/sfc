@@ -24,6 +24,7 @@
     - [Cluster performance (`cluster_performance`)](#cluster-performance-cluster_performance)
     - [Cluster version (`cluster_version`)](#cluster-version-cluster_version)
     - [Drive stats (`drive_stats`)](#drive-stats-drive_stats)
+    - [QoS policies (`qos_policies`)](#qos-policies-qos_policies)
     - [Node performance (`node_performance`)](#node-performance-node_performance)
     - [iSCSI connections (`iscsi_sessions`)](#iscsi-connections-iscsi_sessions)
     - [Sync jobs (`sync_jobs`)](#sync-jobs-sync_jobs)
@@ -47,6 +48,7 @@
     - [Table: volume\_efficiency](#table-volume_efficiency)
     - [Table: volume\_performance](#table-volume_performance)
     - [Table: volumes](#table-volumes)
+    - [Table: qos\_policies](#table-qos_policies)
 
 ## Grafana version
 
@@ -74,7 +76,10 @@ Within a container in the same Docker Compose, use InfluxDB service name. Outsid
 ```sh
 export TOKEN="apiv3_5upbASlk1..."
 export FQDN_SAN="influxdb.corp.com.org"
+# SQL
 influxdb3 query --database sfc 'SELECT name,time FROM volume_performance ORDER BY time DESC LIMIT 3;' -H https://${FQDN_SAN}:8181 --token "$TOKEN"
+# InfluxQL with curl and SFC token with influxdb set to localhost IP /etc/hosts
+curl --fail-with-body --cacert ./certs/_master/ca.crt --header "Authorization: Bearer $(cat ./data/influxdb_tokens312/sfc.token)" --get "https://influxdb:8181/query" --data-urlencode "db=sfc" --data-urlencode "q=SHOW FIELD KEYS FROM qos_policies"
 ```
 
 From the `utils` container:
@@ -117,7 +122,7 @@ Import [dashboard-sql.json](./dashboard-sql.json) using **Dashboards > New > Imp
 
 The dashboard has its own UID (`sfc-core-sql`), so it can coexist with the [InfluxQL dashboard](./dashboard-influxql.json). Reimporting with the same UID updates the SQL dashboard; choose a different UID in the import screen to keep a customized copy.
 
-This initial SQL translation has 13 panels covering the seven tables verified in the development database: `accounts`, `cluster_capacity`, `cluster_faults`, `cluster_performance`, `node_performance`, `volume_performance`, and `volumes`. It includes cluster faults, recent IO size, normalized IOPS, node CPU/network utilization, account lookup and volume counts, volume IOPS, zero-block ratio, async replication delay, QoS policy IDs, and burst credits.
+The SQL dashboard has 14 panels covering the seven tables verified in the development database: `accounts`, `cluster_capacity`, `cluster_faults`, `cluster_performance`, `node_performance`, `volume_performance`, and `volumes`, plus `qos_policies`. It includes cluster faults, recent IO size, normalized IOPS, node CPU/network utilization, account lookup and volume counts, volume IOPS, zero-block ratio, async replication delay, QoS policy IDs and configuration, and burst credits.
 
 - **Cluster** and **Volume** selectors support multiple values and **All**. SQL-string interpolation handles quoting; there are no hardcoded cluster
   names or volume IDs. Volume selection affects volume panels only.
@@ -127,13 +132,14 @@ This initial SQL translation has 13 panels covering the seven tables verified in
   Missing samples are never replaced with fabricated zeros.
 - Latest-value panels select the last sample **within the selected range**. Account lookup returns one latest row per account, not one row globally.
   QoS policy IDs are never averaged; zero-block division is floating-point and returns NULL for a zero denominator.
+- The QoS policy table shows the last observed name and min/max/burst IOPS per cluster and policy ID, with its last-seen time. Deleted policies can remain visible and reused IDs can blur history. The `qos_policies` measurement must exist before the panel can query it; it appears after the first successful collection that finds policies.
 - Account lookup is a table rather than the old bar gauge. Cluster, node,  account, and volume identifiers remain separate series labels, preventing
   aggregation of identically named objects across clusters.
-- Missing optional measurements (efficiency, iSCSI sessions, histograms, sync jobs, instrumentation) and the absent `remote_replication_mode`
+- Other optional measurements (efficiency, iSCSI sessions, histograms, sync jobs, instrumentation) and the absent `remote_replication_mode`
   column are not referenced. **No data** for async delay is normal when no selected volumes are async replication sources.
 - Downsampling is not used. The legacy [generator](./generate-dashboard-actually-working.py) is not part of this import path and still assumes obsolete credentials, mounts, and  downsampling tables.
 
-All panel queries and both variable queries were checked through the running Grafana SQL datasource with All, single-value, and multiple/quoted-value substitutions.
+The original 13 panel queries and both variable queries were checked through the running Grafana SQL datasource with All, single-value, and multiple/quoted-value substitutions.
 
 ### Aliasing or replacing Grafana's labels (InfluxQL)
 
@@ -244,6 +250,7 @@ This is what's collected by default. Volume properties and statistics are collec
 - drive_stats
 - iscsi_sessions
 - node_performance
+- qos_policies
 - volume_efficiency
 - volume_performance
 - volumes
@@ -535,6 +542,26 @@ Active session metric exists on metadata disks, while the other three metrics in
 One can't get meaningful lifeRemainingPercent and powerOnHours in a SolidFire Demo VM, so I won't share a screenshot. In physical environments these may be useful for long-term maintenance.
 
 Note that lifeRemainingPercent really means (100-lifeRemainingPercent), i.e. it means the opposite from what it says. 15 means 85% remains. I didn't want to transform this value to (100-lifeRemainingPercent) in order to avoid confusion - the figure here is the same (misleading) number that you get from the SolidFire API.
+
+### QoS policies (`qos_policies`)
+
+SFC collects a snapshot of `ListQoSPolicies` at the low-frequency interval
+(one hour by default). The measurement has `cluster` and `qos_policy_name` tags,
+and integer fields `qos_policy_id`, `qos_policy_qos_min_iops`,
+`qos_policy_qos_max_iops`, and `qos_policy_qos_burst_iops`.
+Volume IDs are not included: the `volumes` measurement records each active
+volume's `qos_policy_id` instead, using `0` for no policy.
+
+Snapshots are observations, not a change log: changes between collections can
+be missed, and a policy deleted or recreated between samples can be confused
+with an earlier policy, especially if IDs or names are reused. An empty policy
+list adds no policy points; old points do not prove a policy still exists.
+Policy names must distinguish policies within a cluster at a given timestamp;
+the ID is a field and does not distinguish points with identical tags.
+For historical correlations, match the cluster and policy ID using snapshots
+at or before the time of interest, and account for the different collection
+intervals. The shared write timestamp is taken from the latest high-frequency
+cycle, not necessarily the exact time the policy was observed.
 
 ### Node performance (`node_performance`)
 
@@ -1143,6 +1170,7 @@ time                 cluster create_time enable_remote_replication expiration_ti
 
 - Quite a few camel-cased keys that should be changed, but this is how it is now.
 - Some tables may not be shown here due to certain features not being used (e.g. replication, (snapshot) schedules). You may find them in sfc.py or list the tables by yourself if they get populated by your SFC instance that uses them.
+- [SCHEMA](../SCHEMA.md) has a more compact list
 
 ### Table: account_efficiency
 
@@ -1489,7 +1517,6 @@ Query: SHOW TAG KEYS FROM volume_performance
 | volume_performance | id      |
 | volume_performance | name    |
 +--------------------+---------+
-
 ```
 
 ### Table: volumes
@@ -1539,5 +1566,21 @@ Query: SHOW TAG KEYS FROM volumes
 | volumes          | vol_cg_group_id    |
 | volumes          | volume_pair_uuid   |
 +------------------+--------------------+
+
+```
+
+### Table: qos_policies
+
+Query (SQL): SELECT cluster,qos_policy_id,qos_policy_name,qos_policy_qos_min_iops FROM qos_policies
+
+```raw
++---------+---------------+-----------------+-------------------------+
+| cluster | qos_policy_id | qos_policy_name | qos_policy_qos_min_iops |
++---------+---------------+-----------------+-------------------------+
+| prod    | 1             | bronze          | 50                      |
+| prod    | 2             | gold            | 100                     |
++---------+---------------+-----------------+-------------------------+
+
+Query (InfluxQL): SHOW FIELD KEYS FROM qos_policies
 
 ```

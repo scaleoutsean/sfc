@@ -35,7 +35,7 @@ SFC is a stack for metrics and (limited) configuration collection script for Sol
 
 ![SFC architecture](./images/sfc-architecture.svg)
 
-SFC is the first monitoring tool for NetApp products with a built-in MCP server that offers natural language queries (InfluxDB Explorer) and optional S3 tiering to S3. If you use [SolidFire MCP Server](https://github.com/scaleoutsean/solidfire-mcp-server), you can expand it with [SCHEMA](./SCHEMA.md) to get insights into performance trends
+SFC is the first monitoring tool for NetApp products with a built-in MCP server that offers natural language queries (InfluxDB Explorer) and optional S3 tiering to S3. If you use [SolidFire MCP Server](https://github.com/scaleoutsean/solidfire-mcp-server), you can expand it with [SCHEMA](./SCHEMA.md) to get insights into performance trends and the configuration changes (volume sizes, QoS policy settings) that SFC collects.
 
 It is lightweight, with minimal dependencies and maximum value.
 
@@ -72,7 +72,7 @@ If using existing InfluxDB, ask the admin for access to a new `sfc` database. By
 Then download, install and run SFC:
 
 ```sh
-git clone -b v2.2.7 https://github.com/scaleoutsean/sfc/
+git clone -b v2.2.8 https://github.com/scaleoutsean/sfc/
 cd sfc/sfc
 
 cp .env.example .env 
@@ -113,10 +113,10 @@ SFC verifies SolidFire TLS certificates by default. As a temporary workaround on
 Pre-built containers **will not work** by default if your SolidFire and InfluxDB don't have valid public TLS certificates or don't load them when they run. In such cases this below cannot work unless you build the containers yourself and include at least your CA into container image.
 
 ```sh
-docker run --name=sfc docker.io/scaleoutsean/sfc:v2.2.7 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
+docker run --name=sfc docker.io/scaleoutsean/sfc:v2.2.8 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
 ```
 
-For the entire stack (InfluxDB, SFC...), prepare `.env` file and certificates:
+For the entire stack (InfluxDB, SFC, etc.), prepare `.env` file and certificates:
 
 ```sh
 # Container users may generate TLS certificates and download one from the SolidFire API in one go:
@@ -152,8 +152,15 @@ InfluxDB to use S3.
 
 ### `influxdb` container
 
-The official Core image starts with a
-[preconfigured offline admin token](https://docs.influxdata.com/influxdb3/core/admin/tokens/admin/preconfigured/). The bootstrap creates `admin.json` and `sfc.token` in the configured token directory; both contain the same sensitive admin credential. Keep them private and preserve them across restarts. See [BUILD.md](./BUILD.md) for directory permissions, existing-data precautions, rollback limits, and disabled down-sampling.
+The official Core image starts with a [preconfigured offline admin token](https://docs.influxdata.com/influxdb3/core/admin/tokens/admin/preconfigured/). The bootstrap creates `admin.json` and `sfc.token` in the configured token directory; both contain the same sensitive admin credential. Keep them private and preserve them across restarts. See [BUILD.md](./BUILD.md) for directory permissions, existing-data precautions, rollback limits, and disabled down-sampling.
+
+[SolidFire MCP Server](https://github.com/scaleoutsean/solidfire-mcp-server) (in `stdio` mode) can access SFC's InfluxDB over HTTPS, giving you an ability to find about the history not just current state, of your performance.
+
+- Copy Root CA certificate (that was used to generate InfluxDB's certificate) to the node running MCP server (if it's running elsewhere)
+- Make sure InfluxDB's TLS certificate resolves to the name MCP will be using to reach InfluxDB (e.g. I add "`127.0.0.1 influxdb`" to `/etc/hosts` on my MCP server)
+- Use SFC stack's `sfc.token` to authenticate from MCP to InfluxDB over HTTPS
+- Make sure your MCP server has all the variables required to connect (they're in its README file)
+- See [this blog post](https://blog.scaleoutsean.com/2026/12/11/sfc-solidfire-collector-227#solidfire-mcp-v120) for more
 
 ### `utils` container
 
@@ -360,7 +367,7 @@ See this post on [how to upload a TLS certificate to SolidFire using Postman](ht
 
 ### Grafana with TLS access to InfluxDB 3 Core
 
-Grafana 12.1 has a bug which prevents proper loading of custom CAs. That bug was fixed in 12.2.
+Grafana 12.1 has a bug which prevents proper loading of custom CAs. Later versions (up to current) haven't had that issue.
 
 - in (1), enable CA
 - in (2), paste CA into Grafana UI
@@ -435,7 +442,7 @@ See [dashboards.md](./docs/dashboards.md) on how to get started. [dashboard.json
 
 ## Metrics
 
-HCI Collector suffered from excessive gathering of metrics in terms of both frequency and scope. That caused a variety of problems
+HCI Collector suffered from excessive gathering of metrics in terms of both frequency and scope. That caused a variety of problems:
 
 - Slow recovery after MVIP fail-over
 - High load on the SolidFire API endpoint
@@ -452,6 +459,8 @@ SFC puts an end to that and can handle clusters with 1000 volumes or even more.
   - Everything else including experimental metrics
   - **NOTE:** when you build dashboards from these measurements, set dashboard time interval to 60 minutes (or longer) and wait, as you may otherwise see "No data" in Grafana until 61 minutes have passed. Or create a two tiered dashboard system (see [dashboards.md](./docs/dashboards.md) for details)
 - Because of different schedules and tasks, any stuck task (e.g. during MVIP fail-over) will fail on its own while others may fail or succeed on their own. Before (HCI Collector) a stuck task would stall all metrics gathering. In SFC v2, only one scheduled task can be active, so even if you're collecting on too short a schedule, failed collections will be logged and no second collection will start until the previous has finished
+
+See [SCHEMA](./SCHEMA.md) for what's gathered now.
 
 ## Dependencies
 

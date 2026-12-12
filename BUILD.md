@@ -10,7 +10,7 @@ Copy `.env.example` to `.env` and set your credentials and SolidFire MVIP. Docke
 
 `INFLUXDB3_BUILD_VERSION` and `VERSITY_S3GW_VERSION` no longer select versions. Remove them from older `.env` files. `PYTHON_VERSION`, `PYTHON_DIGEST`, `APSCHEDULER_VERSION`, and `AIOHTTP_VERSION` configure the SFC build; `GRAFANA_VERSION` selects the Grafana image. The default Python digest is for `linux/amd64`; other architectures require an appropriate `PYTHON_DIGEST` override.
 
-In `.env`, use separate new directories for data and tokens:
+In `.env`, use separate new directories for data and tokens. If you're a new user starting from v2.2.7 or later you may **omit** `312` (it's an example for those upgrading from before v2.2.7 who want to keep their old InfluxDB data in the paths without `312`) or use these paths if you wish.
 
 ```sh
 INFLUXDB_DATA_DIR=./data/influxdb312

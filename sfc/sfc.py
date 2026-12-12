@@ -47,7 +47,7 @@ os.environ["PYTHONWARNINGS"] = "default"
 
 # =============== default vars ================================================
 
-VERSION = '2.2.7'
+VERSION = '2.2.8'
 
 # Create reporting-only admin user with read-only access to the SolidFire API.
 # Modify these five variables to match your environment if you want hardcoded
@@ -1487,6 +1487,41 @@ async def cluster_capacity(session, auth):
     return
 
 
+async def qos_policies(session, auth):
+    """
+    Collect QoS policy configuration and send it to InfluxDB.
+    """
+    time_start = round(time.time(), 3)
+    api_payload = '{ "method": "ListQoSPolicies", "params": {} }'
+    async with session.post(SF_POST_URL, data=api_payload) as response:
+        response.raise_for_status()
+        result = await response.json()
+    if 'error' in result:
+        raise RuntimeError('ListQoSPolicies failed: ' + str(result['error']))
+
+    def escape_tag(value):
+        return str(value).replace('\\', '\\\\').replace(' ', '\\ ').replace(',', '\\,').replace('=', '\\=')
+
+    payload = ''
+    for policy in result['result']['qosPolicies']:
+        qos = policy['qos']
+        payload += (
+            "qos_policies,cluster=" + escape_tag(CLUSTER_NAME) +
+            ",qos_policy_name=" + escape_tag(policy['name']) + " " +
+            "qos_policy_id=" + str(policy['qosPolicyID']) + "i," +
+            "qos_policy_qos_min_iops=" + str(qos['minIOPS']) + "i," +
+            "qos_policy_qos_max_iops=" + str(qos['maxIOPS']) + "i," +
+            "qos_policy_qos_burst_iops=" + str(qos['burstIOPS']) + "i\n"
+        )
+    if payload:
+        await send_to_influx(payload)
+    else:
+        logging.info('No QoS policies found.')
+    time_taken = max(0.0, round(time.time() - time_start, 3))
+    logging.info('QoS policies collected in ' + str(time_taken) + ' seconds.')
+    await _send_function_stat(CLUSTER_NAME, 'qos_policies', time_taken)
+
+
 async def cluster_version(session, auth):
     """
     Use GetClusterVersionInfo to get cluster version details and send to InfluxDB.
@@ -2288,7 +2323,7 @@ async def lo_freq_tasks(auth):
         headers=sf_headers
     )
     task_list = [account_efficiency, cluster_version,
-                 drive_stats, schedules, volume_efficiency]
+                 drive_stats, qos_policies, schedules, volume_efficiency]
     logging.info('Low-frequency tasks: ' + str(len(task_list)))
     bg_tasks = set()
     for t in task_list:
@@ -2423,6 +2458,7 @@ async def run_all_sf_tasks(auth):
             cluster_capacity,
             cluster_version,
             drive_stats,
+            qos_policies,
             schedules,
             snapshot_groups,
             volumes]

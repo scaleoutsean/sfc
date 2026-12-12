@@ -1,10 +1,11 @@
 # Observed SFC InfluxDB schema
 
-Snapshot of database `sfc`, schema `iox`, on InfluxDB 3 Core 3.12.3,
-queried on **2026-12-11 (UTC)**.
+Observed database `sfc`, schema `iox`, on InfluxDB 3 Core 3.12.3.
+The original measurements were queried on **2026-12-11 (UTC)**;
+`qos_policies` was verified on **2026-12-12 (UTC)**.
 
-This is the schema actually present in the running database, not a complete
-inventory of everything SFC can collect. Tables and optional fields only
+This records the schema observed in the running database on those dates, not a
+complete inventory of everything SFC can collect. Tables and optional fields only
 appear after corresponding data has been written. Absence here does not mean
 that a collector or feature is unsupported. System tables are excluded.
 No metric values, credentials, or cluster identifiers are included.
@@ -18,9 +19,10 @@ No metric values, credentials, or cluster identifiers are included.
 | [cluster_faults](#cluster_faults) | 7 | 2 | 4 | 0 |
 | [cluster_performance](#cluster_performance) | 14 | 1 | 12 | 0 |
 | [node_performance](#node_performance) | 6 | 2 | 3 | 0 |
+| [qos_policies](#qos_policies) | 7 | 2 | 4 | 0 |
 | [volume_performance](#volume_performance) | 24 | 3 | 20 | 0 |
 | [volumes](#volumes) | 22 | 8 | 5 | 8 |
-| **Total** | **107** | **20** | **72** | **8** |
+| **Total** | **114** | **22** | **76** | **8** |
 
 Each measurement also has one `time` column, included in its column count.
 
@@ -183,6 +185,29 @@ Each measurement also has one `time` column, included in its column count.
 | `va_trident_plugin` | Field | `Utf8` |
 | `va_trident_version` | Field | `Utf8` |
 | `vol_cg_group_id` | Tag | `Dictionary(Int32, Utf8)` |
+
+## qos_policies
+
+The low-frequency `ListQoSPolicies` collector writes one point per policy
+(hourly by default). The schema was verified in InfluxDB on 2026-12-12;
+the policy table was also confirmed to display data in Grafana.
+
+| Column | Kind | SQL type |
+| --- | --- | --- |
+| `cluster` | Tag | `Dictionary(Int32, Utf8)` |
+| `qos_policy_id` | Field | `Int64` |
+| `qos_policy_name` | Tag | `Dictionary(Int32, Utf8)` |
+| `qos_policy_qos_burst_iops` | Field | `Int64` |
+| `qos_policy_qos_max_iops` | Field | `Int64` |
+| `qos_policy_qos_min_iops` | Field | `Int64` |
+| `time` | Timestamp | `Timestamp(ns)` |
+
+Volume membership is recorded separately as `volumes.qos_policy_id` for active
+volumes; `0` means no policy. Snapshots can miss changes between collections,
+and deleted or reused policy IDs or names can make historical attribution
+ambiguous. No policy points are written for an empty list. See the
+[QoS policy documentation](docs/dashboards.md#qos-policies-qos_policies) for
+timestamp and historical correlation caveats.
 
 ## Query the current schema
 
