@@ -69,7 +69,7 @@ Create a read-only (Reporting permissions) cluster admin account on SolidFire (s
 
 If using existing InfluxDB, ask the admin for access to a new `sfc` database. By default InfluxDB 3.3 allows creation of new databases to admin token bearers and SFC automatically creates one if it does not exist, so you don't have to do anything in InfluxDB if you deploy your own using default container settings for InfluxDB 3 - just make sure InfluxDB is running with a valid TLS certificate, reachable by SFC and that the InfluxDB API token is good. If InflxuDB is set to not allow database creation or the API token isn't allowed, then SFC will err as database won't be created and sending metrics to a non-existing database can't work.
 
-Then download, install and run SFC:
+Then download, install and run SFC with a **tagged release** (e.g. v1.2.3):
 
 ```sh
 git clone -b v2.2.8 https://github.com/scaleoutsean/sfc/
@@ -107,6 +107,8 @@ The main differences when running in Docker Compose are:
 Feel free to modify or build your own with `sfc.py` in it.
 
 Copy `.env.example` to `.env` and modify it for your needs before running `docker compose build`.
+
+The GHCR image's `latest` tag is updated on `v*` Git tag pushes, not on ordinary pushes to `master`. Use a versioned image tag or digest to pin a specific release.
 
 SFC verifies SolidFire TLS certificates by default. As a temporary workaround only, you can disable verification by setting `SF_VERIFY_SSL=false` in `.env` (Docker Compose), or by passing `--insecure-sf` to `sfc.py`. The main use case for this is for users who want to try `docker pull ghcr.io/scaleoutsean/sfc/sfc:latest` which naturally cannot validate internal CAs.
 
