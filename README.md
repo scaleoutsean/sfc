@@ -1,5 +1,8 @@
 # SFC - SolidFire Collector (formerly SolidFire-related component in HCI Collector)
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/scaleoutsean/sfc/badge)](https://scorecard.dev/viewer/?uri=github.com/scaleoutsean/sfc)
+[![GHCR image workflow](https://github.com/scaleoutsean/sfc/actions/workflows/sfc-ghcr-image.yml/badge.svg?branch=master)](https://github.com/scaleoutsean/sfc/actions/workflows/sfc-ghcr-image.yml)
+
 - [SFC - SolidFire Collector (formerly SolidFire-related component in HCI Collector)](#sfc---solidfire-collector-formerly-solidfire-related-component-in-hci-collector)
   - [Architecture](#architecture)
     - [Requirements](#requirements)
@@ -37,7 +40,7 @@ SFC is a stack for metrics and (limited) configuration collection script for Sol
 
 SFC is the first monitoring tool for NetApp products with a built-in MCP server that offers natural language queries (InfluxDB Explorer) and optional S3 tiering to S3. If you use [SolidFire MCP Server](https://github.com/scaleoutsean/solidfire-mcp-server), you can expand it with [SCHEMA](./SCHEMA.md) to get insights into performance trends and the configuration changes (volume sizes, QoS policy settings) that SFC collects.
 
-It is lightweight, with minimal dependencies and maximum value.
+It is lightweight, designed to work with minimal dependencies while delivering maximum value.
 
 You may use existing InfluxDB 3 Core instance or deploy new one based on standard Docker Compose or Kubernetes templates for InfluxDB 3. SFC uses InfluxDB v3 with default configuration parameters.
 
@@ -101,8 +104,8 @@ See [dashboards.md](./docs/dashboards.md) about visualization, metrics and measu
 
 The main differences when running in Docker Compose are:
 
--  we read the InfluxDB API token from file (set in environment variables and docker-compose.yaml) whereas when running the CLI we can use `-it` to provide that API token
--  we generate, and then use, `./certs/sfc/influxdb_ca.crt` to connect to InfluxDB over HTTPS. Both Grafana and SFC use HTTPS to connect
+- we read the InfluxDB API token from file (set in environment variables and docker-compose.yaml) whereas when running the CLI we can use `-it` to provide that API token
+- we generate, and then use, `./certs/sfc/influxdb_ca.crt` to connect to InfluxDB over HTTPS. Both Grafana and SFC use HTTPS to connect
 
 Feel free to modify or build your own with `sfc.py` in it.
 
@@ -289,6 +292,9 @@ If you want something different, try `-h` or hard-code argument values into scri
   - Optional S3 service for InfluxDB data tiering should also use HTTPS and proper TLS certificates as InfluxDB will reject invalid TLS on HTTPS S3 API endpoint. Among on-premises choices, the [Versity S3 Gateway](https://scaleoutsean.github.io/2023/06/14/versity-s3-posix-gateway.html) has been tested and found to work. MinIO should work as well.
   - Upstream containers (SFC base image, InfluxDB) are not audited or checked for vulnerabilities by me. SFC doesn't run any external-facing service and InfluxDB is only accessed by Grafana. But feel free to inspect/update them on your own and use your own Influx and Grafana instances. SFC is built with fairly minimal dependencies, so that users can address vulnerabilities in 3rd party packages on their own
   - All SFC measurements are tagged with SolidFire cluster name. so multiple SFC instances can share the same InfluxDB database if shared access to same InfluxDB database isn't a concern
+- Packaging
+  - SBOM added in v2.2.9
+  - Scorecard added in v2.2.9
 
 ## CA and TLS configuration
 

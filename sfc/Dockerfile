@@ -28,6 +28,8 @@ RUN pip install --user --no-cache-dir --upgrade apscheduler==${APSCHEDULER_VERSI
 FROM docker.io/python:${PYTHON_VERSION}@${PYTHON_DIGEST}
 
 LABEL maintainer="@scaleoutSean"
+# For GHCR (GitHub Container Registry) metadata compliance
+LABEL org.opencontainers.image.description="SFC - Performance metrics collector for NetApp SolidFire"
 
 # Runtime-only packages (no compiler toolchain)
 RUN apk add --no-cache ca-certificates libffi
