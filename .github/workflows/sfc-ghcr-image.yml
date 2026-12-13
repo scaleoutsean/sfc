@@ -3,19 +3,22 @@ name: SFC GHCR Image
 on:
   push:
     branches:
-      - main
+      - master
     tags:
       - "v*"
     paths:
       - "sfc/**"
-      - ".env"
+      - ".env.example"
       - ".github/workflows/sfc-ghcr-image.yml"
   pull_request:
     paths:
       - "sfc/**"
-      - ".env"
+      - ".env.example"
       - ".github/workflows/sfc-ghcr-image.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -27,6 +30,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+
+    outputs:
+      image-digest: ${{ steps.build.outputs.digest }}
 
     steps:
       - name: Checkout
@@ -68,6 +74,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and optionally push image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: ./sfc
@@ -82,3 +89,37 @@ jobs:
             AIOHTTP_VERSION=${{ steps.build_args.outputs.AIOHTTP_VERSION }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  sbom-and-attest:
+    name: Generate SBOM and attest
+    needs: ghcr-build
+    if: github.event_name != 'pull_request' && needs.ghcr-build.outputs.image-digest != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Generate SBOM with Syft
+        uses: anchore/sbom-action@v0
+        with:
+          image: ghcr.io/${{ github.repository }}/sfc@${{ needs.ghcr-build.outputs.image-digest }}
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+          upload-artifact: true
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/sfc
+          subject-digest: ${{ needs.ghcr-build.outputs.image-digest }}
+          push-to-registry: true
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/sfc
+          subject-digest: ${{ needs.ghcr-build.outputs.image-digest }}
+          sbom-path: sbom.cdx.json
+          push-to-registry: true
