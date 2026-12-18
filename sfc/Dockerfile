@@ -2,7 +2,7 @@
 ARG PYTHON_VERSION=3.15.3-alpine3.25
 ARG PYTHON_DIGEST=sha256:26d2dffd352142540cf826ffdaa865d49c5288052372d2893b2d33cc34fd8d19
 ARG APSCHEDULER_VERSION=3.11.3
-ARG AIOHTTP_VERSION=3.14.4
+ARG AIOHTTP_VERSION=3.14.5
 
 FROM docker.io/python:${PYTHON_VERSION}@${PYTHON_DIGEST} AS builder
 # https://hub.docker.com/layers/library/python/3.15.3-alpine3.25/images/sha256-26d2dffd352142540cf826ffdaa865d49c5288052372d2893b2d33cc34fd8d19
@@ -23,7 +23,9 @@ USER sfcuser
 WORKDIR /home/sfcuser
 
 # Install Python packages to user site for sfcuser
-RUN pip install --user --no-cache-dir --upgrade apscheduler==${APSCHEDULER_VERSION} aiohttp[speedups]==${AIOHTTP_VERSION}
+COPY requirements.txt /tmp/sfc-requirements.txt
+RUN pip install --user --no-cache-dir --upgrade --require-hashes \
+    -r /tmp/sfc-requirements.txt
 
 FROM docker.io/python:${PYTHON_VERSION}@${PYTHON_DIGEST}
 
