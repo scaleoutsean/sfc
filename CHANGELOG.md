@@ -23,6 +23,10 @@
   - [Changes in .v2](#changes-in-v2)
   - [Changes in .v1](#changes-in-v1)
 
+## Changes in v2.3.1
+
+- Changed: add CodeQL to CI
+
 ## Changes in v2.3.0
 
 - Changed: moar CI bloat
