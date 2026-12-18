@@ -1,7 +1,12 @@
 ARG INFLUXDB3_VERSION=3.12.3
-FROM influxdb:${INFLUXDB3_VERSION}-core AS core
+# Manifest list for influxdb:3.12.3-core. Hex only; the FROM line adds the sha256: prefix.
+# https://hub.docker.com/layers/library/influxdb/3.12.3-core/images/sha256-6fd07d89ea46a63709c16eb79cb7ec264292373c1437bb1432c6a880700a16de
+ARG INFLUXDB3_DIGEST=6fd07d89ea46a63709c16eb79cb7ec264292373c1437bb1432c6a880700a16de
+FROM influxdb:${INFLUXDB3_VERSION}-core@sha256:${INFLUXDB3_DIGEST} AS core
 
-FROM debian:trixie-slim
+# debian:trixie-slim manifest list
+# https://hub.docker.com/layers/library/debian/trixie-slim/images/sha256-8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ENV HOME=/home/influx
 ENV INFLUXDB3_HOST_URL=https://influxdb:8181 \
     INFLUXDB3_TLS_CA=/etc/influxdb3/certs/ca.crt \

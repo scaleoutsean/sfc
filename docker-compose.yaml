@@ -81,6 +81,7 @@ services:
       context: ./utils-container
       args:
         INFLUXDB3_VERSION: ${INFLUXDB3_VERSION:-3.12.3}
+        INFLUXDB3_DIGEST: ${INFLUXDB3_DIGEST:-6fd07d89ea46a63709c16eb79cb7ec264292373c1437bb1432c6a880700a16de}
     container_name: utils
     group_add:
       - "${INFLUXDB_GID:-1000}"

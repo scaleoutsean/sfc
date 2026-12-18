@@ -5,6 +5,7 @@ Copy `.env.example` to `.env` and set your credentials and SolidFire MVIP. Docke
 | Variable | Default | Used by |
 | --- | --- | --- |
 | `INFLUXDB3_VERSION` | `3.12.3` | Official InfluxDB Core image and utils CLI binary |
+| `INFLUXDB3_DIGEST` | `6fd07d89ea46…` | Manifest-list digest for that Core image. Hex only; the utils Dockerfile adds the `sha256:` prefix. Override it when you change `INFLUXDB3_VERSION`. |
 | `INFLUXDB3_EXPLORER_VERSION` | `1.12.0` | Official Explorer image |
 | `VERSITY_S3GW_IMAGE` | `docker.io/versity/versitygw:v1.12.0` | Optional S3 overlay |
 
@@ -37,7 +38,7 @@ docker compose up -d
 
 You may need to run `sudo chown 1000:1000 data/explorer/db/sqlite.db` if InfluxDB Explorer can't get access to it.
 
-Changing the InfluxDB version requires rebuilding `utils`; Core and Explorer use upstream images directly. To run Versity as a separate, optional service:
+Changing the InfluxDB version requires a matching `INFLUXDB3_DIGEST` and a rebuild of `utils`; Core and Explorer use upstream images directly. To run Versity as a separate, optional service:
 
 ```sh
 docker compose -f docker-compose.yaml -f docker-compose.s3.yaml up -d
@@ -65,7 +66,7 @@ An existing database from the previous bootstrap has no `admin.json`. The new bo
 
 ## Downsampling
 
-Automatic downsampling is disabled. The former custom plugin used `INSERT INTO`, which Core 3.12.3 rejects. `influxdb/downsampling-config.yaml` records the former schedules for a future replacement; it is not loaded by Core.
+Automatic downsampling is now disabled. The former custom plugin used `INSERT INTO`, which Core 3.12.3 rejects. `influxdb/downsampling-config.yaml` records the former schedules for a future replacement; it is not loaded by Core. Open an Issue if you need it.
 
 ## Additional collectors
 
