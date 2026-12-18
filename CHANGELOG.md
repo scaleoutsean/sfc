@@ -23,6 +23,10 @@
   - [Changes in .v2](#changes-in-v2)
   - [Changes in .v1](#changes-in-v1)
 
+## Changes in v2.3.0
+
+- Changed: moar CI bloat
+
 ## Changes in v2.2.9
 
 - Changed: CI only (adopted some suggestions from automated reviews; most didn't make sense)
