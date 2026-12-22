@@ -1,6 +1,10 @@
 # Change Log
 
 - [Change Log](#change-log)
+  - [Changes in v2.3.2](#changes-in-v232)
+  - [Changes in v2.3.1](#changes-in-v231)
+  - [Changes in v2.3.0](#changes-in-v230)
+  - [Changes in v2.2.9](#changes-in-v229)
   - [Changes in v2.2.8](#changes-in-v228)
   - [Changes in v2.2.7](#changes-in-v227)
   - [Changes in v2.2.6](#changes-in-v226)
@@ -22,6 +26,14 @@
   - [Changes in .3](#changes-in-3)
   - [Changes in .v2](#changes-in-v2)
   - [Changes in .v1](#changes-in-v1)
+
+## Changes in v2.3.2
+
+- Changed: 
+  - improvements in code reliability
+  - fix for cluster capacity metric in the edge case when cluster no volumes (cluster capacity write fails)
+  - fix for malformed sfc/requirements.txt introduced in v2.3.30
+- New: utility script (`scripts/archive-legacy-influxdb-token.py`) to help with stale InfluxDB token detection
 
 ## Changes in v2.3.1
 

@@ -64,6 +64,25 @@ private and retain them across restarts. The recovery endpoint is not enabled. O
 An existing database from the previous bootstrap has no `admin.json`. The new bootstrap refuses to start against existing data or an old token in that case; it does not delete or migrate them. To start fresh, set
 `INFLUXDB_DATA_DIR` and `INFLUXDB_TOKEN_DIR` to new empty directories in `.env` and create those directories before starting. Migrate credentials explicitly if existing data must be retained.
 
+An old `sfc.token` in the previous directory is harmless once Compose points to a new token directory; its timestamp alone does not indicate whether a credential is valid. To check the old default path, run:
+
+```sh
+python3 scripts/archive-legacy-influxdb-token.py
+```
+
+To archive the unused file, first run `docker compose down` **without `-v`**, then repeat the command with `--archive` and bring the stack back up. The script moves only a standalone legacy `data/influxdb_tokens/sfc.token` into a private archive under `data/`; it leaves database files and the active token directory alone.
+
+## Grafana HTTPS startup
+
+Grafana needs both `certs/grafana/grafana.crt` and `certs/grafana/grafana.key` to start its HTTPS listener, independently of InfluxDB. If the key is missing, restore the matching key from backup or, with the existing CA key and certificate in `certs/_master`, regenerate only Grafana's pair:
+
+```sh
+python3 certs/_master/gen_ca_tls_certs.py --service grafana
+sudo chown 472 certs/grafana/grafana.key
+sudo chmod 600 certs/grafana/grafana.key
+docker compose up -d grafana
+```
+
 ## Downsampling
 
 Automatic downsampling is now disabled. The former custom plugin used `INSERT INTO`, which Core 3.12.3 rejects. `influxdb/downsampling-config.yaml` records the former schedules for a future replacement; it is not loaded by Core. Open an Issue if you need it.

@@ -22,7 +22,6 @@ from argparse import Namespace
 import aiohttp
 import asyncio
 import base64
-from aiohttp import ClientSession, ClientResponseError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import datetime
 from getpass import getpass
@@ -47,7 +46,7 @@ os.environ["PYTHONWARNINGS"] = "default"
 
 # =============== default vars ================================================
 
-VERSION = '2.2.8'
+VERSION = '2.3.2'
 
 # Create reporting-only admin user with read-only access to the SolidFire API.
 # Modify these five variables to match your environment if you want hardcoded
@@ -135,31 +134,49 @@ def build_sf_connector(*, timeout_ceil_threshold=None, force_close=False):
     return aiohttp.TCPConnector(**kwargs)
 
 
-async def sf_api_post(session, url, payload, auth):
-    """
-    Helper for SolidFire API POST requests with debug logging and required auth.
-    """
-    if logging.getLogger().isEnabledFor(logging.DEBUG):
-        logging.debug(f"[SF DEBUG] POST {url}")
-        logging.debug(f"[SF DEBUG] Headers: {sf_headers}")
-        logging.debug(f"[SF DEBUG] Payload: {payload}")
-    async with session.post(url, data=payload, headers=sf_headers) as response:
-        if logging.getLogger().isEnabledFor(logging.DEBUG):
-            logging.debug(f"[SF DEBUG] Response status: {response.status}")
-            logging.debug(f"[SF DEBUG] Response headers: {response.headers}")
-        try:
-            response.raise_for_status()
-            return await response.json()
-        except aiohttp.ContentTypeError as e:
-            text = await response.text()
-            logging.error(f"[SF DEBUG] ContentTypeError: {e}")
-            logging.error(f"[SF DEBUG] Raw response text: {text}")
-            raise
-        except Exception as e:
-            text = await response.text()
-            logging.error(f"[SF DEBUG] Exception: {e}")
-            logging.error(f"[SF DEBUG] Raw response text: {text}")
-            raise
+class SolidFireRequestError(RuntimeError):
+    pass
+
+
+class InfluxWriteError(RuntimeError):
+    pass
+
+
+async def _read_sf_response(response, request, *, allow_any_content_type=False):
+    try:
+        response.raise_for_status()
+    except aiohttp.ClientResponseError as e:
+        raise SolidFireRequestError(f'{request} failed: HTTP {e.status}') from e
+    try:
+        if allow_any_content_type:
+            body = await response.json(content_type=None)
+        else:
+            body = await response.json()
+    except (aiohttp.ContentTypeError, ValueError) as e:
+        raise SolidFireRequestError(f'{request} failed: invalid JSON response: {e}') from e
+    if isinstance(body, dict):
+        if body.get('error') is not None:
+            raise SolidFireRequestError(f'{request} failed: JSON-RPC error: {body["error"]}')
+        if isinstance(body.get('result'), dict):
+            return body
+    raise SolidFireRequestError(f'{request} failed: missing or invalid JSON-RPC result')
+
+
+async def sf_api_post(session, method, params=None, *, allow_any_content_type=False):
+    payload = {'method': method}
+    if params is not None:
+        payload['params'] = params
+    resource_ids = ', '.join(
+        f'{key}={value}' for key, value in (params or {}).items()
+        if key in ('accountID', 'volumeID', 'volumeIDs')
+    )
+    request = f'{method} ({resource_ids})' if resource_ids else method
+    try:
+        async with session.post(SF_POST_URL, data=json.dumps(payload)) as response:
+            return await _read_sf_response(
+                response, request, allow_any_content_type=allow_any_content_type)
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        raise SolidFireRequestError(f'{request} failed: {type(e).__name__}: {e}') from e
 
 
 def get_volume_name_from_cache(volume_id):
@@ -292,27 +309,21 @@ async def volumes(session, auth, **kwargs):
             logging.critical(
                 "Duplicate metrics found in non-paired volume measurements (tags and fields): " +
                 t[0])
-            exit(200)
+            raise RuntimeError('Duplicate metrics in non-paired volume measurements')
     for t in tags_paired:
         if t[0] in (t[0] for t in fields_paired) or [tag[0] for tag in tags_paired if tags_paired.count(
                 tag) > 1] or [field[0] for field in fields_paired if fields_paired.count(field) > 1]:
             logging.critical(
                 "Duplicate metrics found in paired volume measurements (tags and fields): " +
                 t[0])
-            exit(200)
+            raise RuntimeError('Duplicate metrics in paired volume measurements')
     
     # Timing instrumentation - API call
     api_start = time.time()
-    api_payload = "{ \"method\": \"ListVolumes\", \"params\": {\"volumeStatus\": \"active\"} }"
-    try:
-        r = await sf_api_post(session, SF_POST_URL, api_payload, auth)
-        result = r['result']['volumes']
-        api_time = time.time() - api_start
-        logging.info(f"[TIMING] API call (ListVolumes) took: {api_time:.3f} seconds for {len(result)} volumes")
-    except Exception as e:
-        logging.error('Function volumes: volume information not obtained - returning.')
-        logging.error(e)
-        return
+    r = await sf_api_post(session, 'ListVolumes', {'volumeStatus': 'active'})
+    result = r['result']['volumes']
+    api_time = time.time() - api_start
+    logging.info(f"[TIMING] API call (ListVolumes) took: {api_time:.3f} seconds for {len(result)} volumes")
     if not kwargs:
         # Timing instrumentation - main processing loop
         processing_start = time.time()
@@ -648,9 +659,7 @@ async def sync_jobs(session, auth):
     """
     time_start = round(time.time(), 3)
     function_name = 'sync_jobs'
-    api_payload = "{ \"method\": \"ListSyncJobs\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
+    r = await sf_api_post(session, 'ListSyncJobs')
     result = r['result']['syncJobs']
     if args.loglevel == 'DEBUG':
         logging.debug('Sync jobs result: ' + str(result) + '.')
@@ -737,16 +746,9 @@ async def volume_performance(session, auth, **kwargs):
     """
     time_start = round(time.time(), 3)
     function_name = 'volume_performance'
-    try:
-        all_volumes = await volumes(session, auth, names=True)
-        isinstance(all_volumes, list)
-        if args.loglevel == 'DEBUG':
-            logging.debug('Volume information obtained and is a list of ' +
-                          str(len(all_volumes)) + ' elements.')
-    except Exception as e:
-        logging.error(
-            'Volume information not obtained from cache or malformed. Returning.')
-        logging.error(e)
+    all_volumes = await volumes(session, auth, names=True)
+    if not all_volumes:
+        logging.info('No active volumes for volume performance collection.')
         return
     fields = [('actualIOPS', 'actual_iops'),
               ('averageIOPSize', 'average_io_size'),
@@ -769,14 +771,7 @@ async def volume_performance(session, auth, **kwargs):
               ('writeOpsLastSample', 'write_ops_last_sample'),
               ('zeroBlocks', 'zero_blocks')
               ]
-    if len(all_volumes) > CHUNK_SIZE:
-        if args.loglevel == 'DEBUG':
-            logging.debug('Splitting volumes list with length ' +
-                          str(len(all_volumes)) + ' using chunk size ' + str(CHUNK_SIZE) + '.')
-        volume_lists = await _split_list(all_volumes)
-    else:
-        volume_lists = []
-        volume_lists.append(all_volumes)
+    volume_lists = await _split_list(all_volumes)
 
     volumes_performance = ''
     b = 0
@@ -787,10 +782,11 @@ async def volume_performance(session, auth, **kwargs):
         volume_batch_ids = [x[0] for x in volume_batch]
         if args.loglevel == 'DEBUG':
             logging.info("Volume batch IDs:\n" + str(volume_batch_ids) + ".")
-        api_payload = "{ \"method\": \"ListVolumeStats\", \"params\": { \"volumeIDs\": " + \
-            str(volume_batch_ids) + "}}"
-        async with session.post(SF_POST_URL, data=api_payload) as response:
-            r = await response.json()
+        try:
+            r = await sf_api_post(session, 'ListVolumeStats', {'volumeIDs': volume_batch_ids})
+        except SolidFireRequestError as e:
+            logging.error('%s', e)
+            continue
         result = r['result']['volumeStats']
         # NOTE: we need to convert the asyncDelay from null to integer or parse the string to seconds:int
         # NOTE: asyncDelay is a string like "00:00:01.123456" (1.1s)
@@ -875,9 +871,7 @@ async def accounts(session, auth):
     time_start = round(time.time(), 3)
     function_name = 'accounts'
     accounts = ''
-    api_payload = "{ \"method\": \"ListAccounts\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
+    r = await sf_api_post(session, 'ListAccounts')
     for account in r['result']['accounts']:
         if (account['enableChap']):
             try:
@@ -915,40 +909,19 @@ async def account_efficiency(session, auth):
     function_name = 'account_efficiency'
     time_start = round(time.time(), 3)
     account_efficiency = '#account_efficiency\n'
-    api_payload = "{ \"method\": \"ListAccounts\", \"params\": {}}"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        if response.status != 200:
-            text = await response.text()
-            logging.error(f"Failed to get accounts. Status: {response.status}, Response: {text}")
-            return
+    r = await sf_api_post(session, 'ListAccounts', {})
+    for account in r['result']['accounts']:
+        account_id = account['accountID']
         try:
-            r = await response.json()
-        except Exception as e:
-            text = await response.text()
-            logging.error(f"Failed to parse JSON. Response text: {text}")
-            return
-        account_id_name_list = []
-        try:
-            for account in r['result']['accounts']:
-                account_id_name_list.append(
-                    (account['accountID'], account['username']))
-        except KeyError:
-            # NOTE: we can't continue without account IDs. Log and return.
-            logging.error(
-                'Account information not obtained - deallocating response and returning.')
-            return
-        finally:
-            del r
-    for account in account_id_name_list:
-        api_payload = "{ \"method\": \"GetAccountEfficiency\", \"params\": { \"accountID\": " + \
-            str(account[0]) + " }}"
-        async with session.post(SF_POST_URL, data=api_payload) as response:
-            r = await response.json()
-        compression = round(r['result']['compression'], 2)
-        deduplication = round(r['result']['deduplication'], 2)
-        thin_provisioning = round(r['result']['thinProvisioning'], 2)
+            efficiency = (await sf_api_post(session, 'GetAccountEfficiency', {'accountID': account_id}))['result']
+        except SolidFireRequestError as e:
+            logging.error('%s', e)
+            continue
+        compression = round(efficiency['compression'], 2)
+        deduplication = round(efficiency['deduplication'], 2)
+        thin_provisioning = round(efficiency['thinProvisioning'], 2)
         storage_efficiency = round((compression * deduplication), 2)
-        account_id_efficiency = "account_efficiency,cluster=" + CLUSTER_NAME + ",id=" + str(account[0]) + ",name=" + str(account[1]) + " " + "compression=" + str(
+        account_id_efficiency = "account_efficiency,cluster=" + CLUSTER_NAME + ",id=" + str(account_id) + ",name=" + str(account['username']) + " " + "compression=" + str(
             compression) + ",deduplication=" + str(deduplication) + ",storage_efficiency=" + str(storage_efficiency) + ",thin_provisioning=" + str(thin_provisioning) + "\n"
         account_efficiency = account_efficiency + account_id_efficiency
     time_taken = max(0.0, round(time.time() - time_start, 3))
@@ -970,29 +943,25 @@ async def volume_efficiency(session, auth):
     function_name = 'volume_efficiency'
     volume_efficiency = "#volume_efficiency\n"
     time_start = round(time.time(), 3)
-    api_payload = "{ \"method\": \"ListVolumes\", \"params\": {}}"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
-        volume_id_name_list = []
-        for volume in r['result']['volumes']:
-            volume_id_name_list.append((volume['volumeID'], volume['name']))
+    r = await sf_api_post(session, 'ListVolumes', {})
+    volume_id_name_list = [(volume['volumeID'], volume['name']) for volume in r['result']['volumes']]
     short_lists = await _split_list(volume_id_name_list)
     for short_list in short_lists:
         for volume in short_list:
-            api_payload = "{ \"method\": \"GetVolumeEfficiency\", \"params\": { \"volumeID\": " + \
-                str(volume[0]) + " }}"
-            async with session.post(SF_POST_URL, data=api_payload) as response:
-                r = await response.json()
-                compression = round(r['result']['compression'], 2)
-                deduplication = round(r['result']['deduplication'], 2)
-                storage_efficiency = round(
-                    r['result']['deduplication'] * r['result']['compression'], 2)
-                thin_provisioning = round(r['result']['thinProvisioning'], 2)
-                volume_id_efficiency = "volume_efficiency,cluster=" + CLUSTER_NAME + ",id=" + str(volume[0]) + ",name=" + str(volume[1]) + " " + "compression=" + str(
-                    compression) + ",deduplication=" + str(deduplication) + ",storage_efficiency=" + str(storage_efficiency) + ",thin_provisioning=" + str(thin_provisioning) + "\n"
-                volume_efficiency = volume_efficiency + volume_id_efficiency
-                await send_to_influx(volume_efficiency)
+            try:
+                efficiency = (await sf_api_post(session, 'GetVolumeEfficiency', {'volumeID': volume[0]}))['result']
+            except SolidFireRequestError as e:
+                logging.error('%s', e)
+                continue
+            compression = round(efficiency['compression'], 2)
+            deduplication = round(efficiency['deduplication'], 2)
+            storage_efficiency = round(efficiency['deduplication'] * efficiency['compression'], 2)
+            thin_provisioning = round(efficiency['thinProvisioning'], 2)
+            volume_id_efficiency = "volume_efficiency,cluster=" + CLUSTER_NAME + ",id=" + str(volume[0]) + ",name=" + str(volume[1]) + " " + "compression=" + str(
+                compression) + ",deduplication=" + str(deduplication) + ",storage_efficiency=" + str(storage_efficiency) + ",thin_provisioning=" + str(thin_provisioning) + "\n"
+            volume_efficiency = volume_efficiency + volume_id_efficiency
 
+    await send_to_influx(volume_efficiency)
     time_taken = max(0.0, round(time.time() - time_start, 3))
     if args.loglevel == 'DEBUG':
         logging.debug("Volume efficiency payload: " + str(volume_efficiency))
@@ -1008,9 +977,7 @@ async def cluster_faults(session, auth):
     """
     time_start = round(time.time(), 3)
     function_name = 'cluster_faults'
-    api_payload = "{ \"method\": \"ListClusterFaults\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
+    r = await sf_api_post(session, 'ListClusterFaults')
     group = {'bestPractices': 0, 'error': 0, 'critical': 0, 'warning': 0}
     for fault in r['result']['faults']:
         if fault['severity'] in group and fault['resolved'] is False:
@@ -1045,32 +1012,22 @@ async def volume_qos_histograms(session, auth):
     if not args.experimental:
         logging.warning('QoS histograms are not enabled. Returning...')
         return
-    volumes_dict = None
-    try:
-        volumes_dict = await volumes(session, auth, names_dict=True)
-        isinstance(volumes_dict, dict)
-        if args.loglevel == 'DEBUG':
-            logging.debug('ID-volume KV pairs obtained from volumes: ' +
-                          str(len(volumes_dict)) + ' pairs.')
-    except Exception as e:
-        logging.error(
-            'Volume information not returned by volumes function or response malformed:' + str(volumes_dict))
-        logging.error(e)
-        return
-    api_payload = "{ \"method\": \"ListVolumeQoSHistograms\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
-        result = r['result']['qosHistograms']
+    volumes_dict = await volumes(session, auth, names_dict=True)
+    r = await sf_api_post(session, 'ListVolumeQoSHistograms')
+    result = r['result']['qosHistograms']
     qosh_list = await _split_list(result)
     for qosh_batch in qosh_list:
         for hg in qosh_batch:
-            vol_id_name = (hg['volumeID'], volumes_dict[hg['volumeID']])
+            volume_id = hg['volumeID']
+            if volume_id not in volumes_dict:
+                logging.warning('Skipping QoS histogram for unknown volumeID=%s', volume_id)
+                continue
+            vol_id_name = (volume_id, volumes_dict[volume_id])
             await qos_histogram_processor(hg, vin=vol_id_name)
     time_taken = max(0.0, round(time.time() - time_start, 3))
     logging.info('Volume QoS histograms collected in ' +
                  str(time_taken) + ' seconds.')
     await _send_function_stat(CLUSTER_NAME, function_name, time_taken)
-    await send_to_influx("sfc_metrics,cluster=" + CLUSTER_NAME + ",function=volume_qos_histograms" + " " + "time_taken=" + str(time_taken) + "\n")
     return
 
 
@@ -1166,9 +1123,7 @@ async def node_performance(session, auth):
     """
     time_start = round(time.time(), 3)
     function_name = 'node_performance'
-    api_payload = "{ \"method\": \"ListNodeStats\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
+    r = await sf_api_post(session, 'ListNodeStats')
     result = r['result']['nodeStats']['nodes']
     metrics = [("cpu", "cpu"), ("networkUtilizationCluster", "network_utilization_cluster"),
                ("networkUtilizationStorage", "network_utilization_storage")]
@@ -1231,9 +1186,7 @@ async def iscsi_sessions(session, auth):
     """
     function_name = 'iscsi_sessions'
     time_start = round(time.time(), 3)
-    api_payload = "{ \"method\": \"ListISCSISessions\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
+    r = await sf_api_post(session, 'ListISCSISessions')
     result = r['result']['sessions']
     fields = [
         ("accountID", "account_id"),
@@ -1339,9 +1292,7 @@ async def cluster_performance(session, auth):
     """
     function_name = 'cluster_performance'
     time_start = round(time.time(), 3)
-    api_payload = "{ \"method\": \"GetClusterStats\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
+    r = await sf_api_post(session, 'GetClusterStats')
     result = r['result']['clusterStats']
     metrics = [("actualIOPS", "actual_iops"),
                ("averageIOPSize", "average_iops"),
@@ -1394,92 +1345,89 @@ async def cluster_capacity(session, auth):
     """
     function_name = 'cluster_capacity'
     time_start = round(time.time(), 3)
-    api_payload = "{ \"method\": \"GetClusterCapacity\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
-        result = r['result']['clusterCapacity']
-        cluster_capacity = ""
-        # NOTE: CLUSTER_NAME is a tag, everything else is field data
-        # NOTE: thinFactor and storageEfficiency here are SFC-derived metrics
-        # and NOT part of SolidFire's GetClusterCapacity API response
-        fields = [('activeBlockSpace', 'active_block_space'),
-                  ('activeSessions', 'active_sessions'),
-                  ('averageIOPS', 'average_iops'),
-                  ('clusterRecentIOSize', 'cluster_recent_io_size'),
-                  ('compressionFactor', 'compressioN_factor'),
-                  ('currentIOPS', 'current_iops'),
-                  ('dedupeFactor', 'dedupe_factor'),
-                  ('storageEfficiency', 'storage_efficiency'),
-                  ('maxIOPS', 'max_iops'),
-                  ('maxOverProvisionableSpace', 'max_overprovisionable_space'),
-                  ('maxProvisionedSpace', 'max_provisioned_space'),
-                  ('maxUsedMetadataSpace', 'max_used_metadata_space'),
-                  ('maxUsedSpace', 'max_used_space'),
-                  ('nonZeroBlocks', 'non_zero_blocks'),
-                  ('peakActiveSessions', 'peak_active_sessions'),
-                  ('peakIOPS', 'peak_iops'),
-                  ('provisionedSpace', 'provisioned_space'),
-                  ('snapshotNonZeroBlocks', 'snapshot_non_zero_blocks'),
-                  ('thinFactor', 'thin_factor'),
-                  ('totalOps', 'total_ops'),
-                  ('uniqueBlocks', 'unique_blocks'),
-                  ('uniqueBlocksUsedSpace', 'unique_block_space'),
-                  ('usedMetadataSpace', 'used_block_space'),
-                  ('usedMetadataSpaceInSnapshots',
-                   'used_metadata_space_in_snapshots'),
-                  ('usedSpace', 'used_space'),
-                  ('zeroBlocks', 'zero_blocks')
-                  ]
-        metric_details = 'cluster_capacity,name=' + CLUSTER_NAME + ' '
-        # NOTE: Thin SFC-derived metric is the ratio of non-zero blocks to the
-        # total number of blocks.
-        if result['nonZeroBlocks'] != 0:
-            result['thinFactor'] = round(
-                ((result['nonZeroBlocks'] + result['zeroBlocks']) / result['nonZeroBlocks']), 2)
+    r = await sf_api_post(session, 'GetClusterCapacity')
+    result = r['result']['clusterCapacity']
+    # NOTE: CLUSTER_NAME is a tag, everything else is field data
+    # NOTE: thinFactor and storageEfficiency here are SFC-derived metrics
+    # and NOT part of SolidFire's GetClusterCapacity API response
+    fields = [('activeBlockSpace', 'active_block_space'),
+              ('activeSessions', 'active_sessions'),
+              ('averageIOPS', 'average_iops'),
+              ('clusterRecentIOSize', 'cluster_recent_io_size'),
+              ('compressionFactor', 'compressioN_factor'),
+              ('currentIOPS', 'current_iops'),
+              ('dedupeFactor', 'dedupe_factor'),
+              ('storageEfficiency', 'storage_efficiency'),
+              ('maxIOPS', 'max_iops'),
+              ('maxOverProvisionableSpace', 'max_overprovisionable_space'),
+              ('maxProvisionedSpace', 'max_provisioned_space'),
+              ('maxUsedMetadataSpace', 'max_used_metadata_space'),
+              ('maxUsedSpace', 'max_used_space'),
+              ('nonZeroBlocks', 'non_zero_blocks'),
+              ('peakActiveSessions', 'peak_active_sessions'),
+              ('peakIOPS', 'peak_iops'),
+              ('provisionedSpace', 'provisioned_space'),
+              ('snapshotNonZeroBlocks', 'snapshot_non_zero_blocks'),
+              ('thinFactor', 'thin_factor'),
+              ('totalOps', 'total_ops'),
+              ('uniqueBlocks', 'unique_blocks'),
+              ('uniqueBlocksUsedSpace', 'unique_block_space'),
+              ('usedMetadataSpace', 'used_block_space'),
+              ('usedMetadataSpaceInSnapshots',
+               'used_metadata_space_in_snapshots'),
+              ('usedSpace', 'used_space'),
+              ('zeroBlocks', 'zero_blocks')
+              ]
+    metric_details = 'cluster_capacity,name=' + CLUSTER_NAME + ' '
+    # Keep derived ratios Float64 even when a denominator is zero.
+    # NOTE: Thin SFC-derived metric is the ratio of non-zero blocks to the
+    # total number of blocks.
+    if result['nonZeroBlocks'] != 0:
+        result['thinFactor'] = round(
+            ((result['nonZeroBlocks'] + result['zeroBlocks']) / result['nonZeroBlocks']), 2)
+    else:
+        result['thinFactor'] = 1.0
+    if result['uniqueBlocks'] != 0:
+        # NOTE: SolidFire clusters with almost empty volumes that have
+        # non-empty snapshots can have dedupe ratio < 1. This avoids
+        # getting an impossible ratio (< 1).
+        result['dedupeFactor'] = round(float(
+            result['nonZeroBlocks'] + result['snapshotNonZeroBlocks']) / float(result['uniqueBlocks']), 2)
+    else:
+        result['dedupeFactor'] = 1.0
+    if result['uniqueBlocksUsedSpace'] != 0:
+        # NOTE: 0.93x because GC reserve capacity (7%) is normally empty so
+        # not actually compressed
+        result['compressionFactor'] = round(
+            (result['uniqueBlocks'] * 4096.0) / (result['uniqueBlocksUsedSpace'] * .93), 2)
+    else:
+        result['compressionFactor'] = 1.0
+    # NOTE: Derived key and not part of the API response. Most users
+    # consider the product of compression and dedupe factors to be "storage
+    # efficiency", so we calculate it here to eliminate the need to do it
+    # in DB or dashboards
+    result['storageEfficiency'] = round(
+        result['dedupeFactor'] * result['compressionFactor'], 2)
+    record = len(fields)
+    r = 0
+    for item in fields:
+        key = item[1]
+        val = result[item[0]]
+        if isinstance(val, int):
+            str_val = str(val) + "i"
         else:
-            result['thinFactor'] = 1
-        if result['uniqueBlocks'] != 0:
-            # NOTE: SolidFire clusters with almost empty volumes that have
-            # non-empty snapshots can have dedupe ratio < 1. This avoids
-            # getting an impossible ratio (< 1).
-            result['dedupeFactor'] = round(float(
-                result['nonZeroBlocks'] + result['snapshotNonZeroBlocks']) / float(result['uniqueBlocks']), 2)
+            str_val = str(val)
+        if r < (record - 1):
+            metric_detail = key + "=" + str_val + ","
         else:
-            result['dedupeFactor'] = 1
-        if result['uniqueBlocksUsedSpace'] != 0:
-            # NOTE: 0.93x because GC reserve capacity (7%) is normally empty so
-            # not actually compressed
-            result['compressionFactor'] = round(
-                (result['uniqueBlocks'] * 4096.0) / (result['uniqueBlocksUsedSpace'] * .93), 2)
-        else:
-            result['compressionFactor'] = 1
-        # NOTE: Derived key and not part of the API response. Most users
-        # consider the product of compression and dedupe factors to be "storage
-        # efficiency", so we calculate it here to eliminate the need to do it
-        # in DB or dashboards
-        result['storageEfficiency'] = round(
-            result['dedupeFactor'] * result['compressionFactor'], 2)
-        record = len(fields)
-        r = 0
-        for item in fields:
-            key = item[1]
-            val = result[item[0]]
-            if isinstance(val, int):
-                str_val = str(val) + "i"
-            else:
-                str_val = str(val)
-            if r < (record - 1):
-                metric_detail = key + "=" + str_val + ","
-            else:
-                metric_detail = key + "=" + str_val
-            r += 1
-            metric_details = metric_details + metric_detail
-        cluster_capacity = cluster_capacity + metric_details + "\n"
-        if args.loglevel == 'DEBUG':
-            logging.debug("Cluster capacity payload: " + str(cluster_capacity))
-        logging.info(
-            'Cluster capacity names collected. Sending to InfluxDB next.')
-        await send_to_influx(cluster_capacity)
+            metric_detail = key + "=" + str_val
+        r += 1
+        metric_details = metric_details + metric_detail
+    cluster_capacity = metric_details + "\n"
+    if args.loglevel == 'DEBUG':
+        logging.debug("Cluster capacity payload: " + str(cluster_capacity))
+    logging.info('Cluster capacity names collected. Sending to InfluxDB next.')
+    await send_to_influx(cluster_capacity)
     time_taken = max(0.0, round(time.time() - time_start, 3))
     logging.info('Cluster capacity collected in ' +
                  str(time_taken) + ' seconds.')
@@ -1492,12 +1440,7 @@ async def qos_policies(session, auth):
     Collect QoS policy configuration and send it to InfluxDB.
     """
     time_start = round(time.time(), 3)
-    api_payload = '{ "method": "ListQoSPolicies", "params": {} }'
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        response.raise_for_status()
-        result = await response.json()
-    if 'error' in result:
-        raise RuntimeError('ListQoSPolicies failed: ' + str(result['error']))
+    result = await sf_api_post(session, 'ListQoSPolicies', {})
 
     def escape_tag(value):
         return str(value).replace('\\', '\\\\').replace(' ', '\\ ').replace(',', '\\,').replace('=', '\\=')
@@ -1528,14 +1471,12 @@ async def cluster_version(session, auth):
     """
     function_name = 'cluster_version'
     time_start = round(time.time(), 3)
-    api_payload = "{ \"method\": \"GetClusterVersionInfo\" }"
-    async with session.post(SF_URL + SF_JSON_PATH, data=api_payload) as response:
-        r = await response.json(content_type=None)
-        result = r['result']
-        api_version = str(result['clusterAPIVersion'])
-        version = str(result['clusterVersion'])
-        payload = ("cluster_version,name=" + CLUSTER_NAME + ",version=" +
-                   str(version) + " " + "api_version=" + str(api_version) + "\n")
+    r = await sf_api_post(session, 'GetClusterVersionInfo', allow_any_content_type=True)
+    result = r['result']
+    api_version = str(result['clusterAPIVersion'])
+    version = str(result['clusterVersion'])
+    payload = ("cluster_version,name=" + CLUSTER_NAME + ",version=" +
+               str(version) + " " + "api_version=" + str(api_version) + "\n")
     await send_to_influx(payload)
     time_taken = max(0.0, round(time.time() - time_start, 3))
     if args.loglevel == 'DEBUG':
@@ -1552,44 +1493,42 @@ async def drive_stats(session, auth):
     """
     function_name = 'drive_stats'
     time_start = round(time.time(), 3)
-    api_payload = "{ \"method\": \"ListDriveStats\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
-        result = r['result']['driveStats']
-        payload = "# DriveStats\n"
-        for drive in result:
-            drive_id = str(drive['driveID'])
-            pop_list = ['driveID', 'failedDieCount', 'lifetimeReadBytes',
-                        'lifetimeWriteBytes', 'procTimestamp', 'readBytes',
-                        'readMsec', 'readOps', 'readSectors', 'reads',
-                        'readsCombined', 'reallocatedSectors', 'reserveCapacityPercent',
-                        'sectorSize', 'timestamp', 'totalCapacity',
-                        'uncorrectableErrors', 'usedCapacity', 'usedMemory',
-                        'writeBytes', 'writeMsec', 'writeOps', 'writeSectors',
-                        'writes', 'writesCombined'
-                        ]
-            for key in pop_list:
-                drive.pop(key)
-            metric_details = ''
-            record = len(drive)
-            n = 0
-            for key in drive:
-                val = drive[key]
-                if isinstance(val, int):
-                    str_val = str(val) + "i"
-                else:
-                    str_val = str(val)
-                if n < (record - 1):
-                    metric_detail = key + "=" + str_val + ","
-                else:
-                    metric_detail = key + "=" + str_val
-                n += 1
-                metric_details = metric_details + metric_detail
-            payload = payload + ("drive_stats,cluster=" + CLUSTER_NAME +
-                                 ",id=" + drive_id + " " + metric_details + "\n")
-        if args.loglevel == 'DEBUG':
-            logging.debug("Drive stats: " + str(payload))
-        await send_to_influx(payload)
+    r = await sf_api_post(session, 'ListDriveStats')
+    result = r['result']['driveStats']
+    payload = "# DriveStats\n"
+    for drive in result:
+        drive_id = str(drive['driveID'])
+        pop_list = ['driveID', 'failedDieCount', 'lifetimeReadBytes',
+                    'lifetimeWriteBytes', 'procTimestamp', 'readBytes',
+                    'readMsec', 'readOps', 'readSectors', 'reads',
+                    'readsCombined', 'reallocatedSectors', 'reserveCapacityPercent',
+                    'sectorSize', 'timestamp', 'totalCapacity',
+                    'uncorrectableErrors', 'usedCapacity', 'usedMemory',
+                    'writeBytes', 'writeMsec', 'writeOps', 'writeSectors',
+                    'writes', 'writesCombined'
+                    ]
+        for key in pop_list:
+            drive.pop(key)
+        metric_details = ''
+        record = len(drive)
+        n = 0
+        for key in drive:
+            val = drive[key]
+            if isinstance(val, int):
+                str_val = str(val) + "i"
+            else:
+                str_val = str(val)
+            if n < (record - 1):
+                metric_detail = key + "=" + str_val + ","
+            else:
+                metric_detail = key + "=" + str_val
+            n += 1
+            metric_details = metric_details + metric_detail
+        payload = payload + ("drive_stats,cluster=" + CLUSTER_NAME +
+                             ",id=" + drive_id + " " + metric_details + "\n")
+    if args.loglevel == 'DEBUG':
+        logging.debug("Drive stats: " + str(payload))
+    await send_to_influx(payload)
     time_taken = max(0.0, round(time.time() - time_start, 3))
     if args.loglevel == 'DEBUG':
         logging.debug(
@@ -1610,11 +1549,9 @@ async def schedules(session, auth):
     sleep_delay = random.randint(5, 10)
     await asyncio.sleep(sleep_delay)
     time_start = round(time.time(), 3)
-    api_payload = "{ \"method\": \"ListSchedules\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
-        if args.loglevel == 'DEBUG':
-            logging.debug("Schedules response:\n" + str(r))
+    r = await sf_api_post(session, 'ListSchedules')
+    if args.loglevel == 'DEBUG':
+        logging.debug("Schedules response:\n" + str(r))
     result = r['result']['schedules']
     if args.loglevel == 'DEBUG':
         logging.debug("Processing schedules:\n" + str(result))
@@ -1765,11 +1702,9 @@ async def snapshot_groups(session, auth):
     sleep_delay = random.randint(5, 10)
     await asyncio.sleep(sleep_delay)
     time_start = round(time.time(), 3)
-    api_payload = "{ \"method\": \"ListGroupSnapshots\" }"
-    async with session.post(SF_POST_URL, data=api_payload) as response:
-        r = await response.json()
-        if args.loglevel == 'DEBUG':
-            logging.debug("Group snapshots response:\n" + str(r))
+    r = await sf_api_post(session, 'ListGroupSnapshots')
+    if args.loglevel == 'DEBUG':
+        logging.debug("Group snapshots response:\n" + str(r))
     result = r['result']['groupSnapshots']
     if args.loglevel == 'DEBUG':
         logging.debug("Processing group snapshots:\n" + str(result))
@@ -1795,38 +1730,21 @@ async def snapshot_groups(session, auth):
     payload = ''
     payload_header = "snapshot_groups,cluster=" + CLUSTER_NAME + ","
     for snapshot in result:
-        # NOTE: process time values to save disk space
-        snap_epoch_sec = (0, 0)  # Ensure snap_epoch_sec is always defined
         try:
-            if isinstance(snapshot['members'],
-                          list) and snapshot['members'] != []:
-                if snapshot['members'][0]['expirationTime'] == 'fifo':
-                    # NOTE: If expirationTime is 'fifo', set it to 0, it's
-                    # technically equivalent - if no newer snapshots come,
-                    # existing will stay around
-                    snap_epoch_sec = await time_diff_epoch(snapshot['createTime'], snapshot['createTime'])
-                elif snapshot['members'][0]['expirationTime'] is None:
-                    # Note: treat this as 'never' and set it to 31 Dec 2037
-                    snap_epoch_sec = await time_diff_epoch(snapshot['createTime'], '0')
-                else:
-                    snap_epoch_sec = await time_diff_epoch(snapshot['createTime'], snapshot['members'][0]['expirationTime'])
-                if isinstance(snap_epoch_sec[0], int) and isinstance(
-                        snap_epoch_sec[1], int):
-                    snapshot['createTime'] = snap_epoch_sec[0]
-                    snapshot['members'][0]['expirationTime'] = snap_epoch_sec[1]
-                else:
-                    snapshot['createTime'] = snap_epoch_sec[0]
-            else:
-                if args.loglevel == 'DEBUG':
-                    logging.debug(
-                        "No snapshot[members] or snapshot[members][0] is None")
-        except Exception as e:
-            logging.error("Error in time_diff_epoch function: " +
-                          str(e) +
-                          " for snapshot: " +
-                          str(snapshot['groupSnapshotID']))
-            snapshot['createTime'] = 0
-            snapshot['expirationTime'] = 0
+            created = snapshot['createTime']
+            members = snapshot['members']
+            expiration = created
+            if isinstance(members, list) and members:
+                expiration = members[0]['expirationTime']
+                if expiration == 'fifo':
+                    expiration = created  # FIFO expiration is represented by a zero delta.
+                elif expiration is None:
+                    expiration = '0'
+            snapshot['createTime'], expiration_seconds = await time_diff_epoch(created, expiration)
+        except (KeyError, TypeError, ValueError) as e:
+            logging.error('Skipping snapshot group %s: invalid timestamp data: %s',
+                          snapshot['groupSnapshotID'], e)
+            continue
         for s in snap_pop:
             if s in snapshot:
                 snapshot.pop(s)
@@ -1860,7 +1778,7 @@ async def snapshot_groups(session, auth):
                 else:
                     tag_val = snapshot[tag[0]]
             elif tag[0] == 'expirationTime':
-                tag_val = snap_epoch_sec[1]
+                tag_val = expiration_seconds
             elif 'remoteStatuses' in snapshot:
                 if isinstance(snapshot['remoteStatuses'], list) and snapshot['remoteStatuses'] != [
                 ] and snapshot['remoteStatuses'][0] is not None:
@@ -1894,7 +1812,7 @@ async def snapshot_groups(session, auth):
             if field[0] in snapshot:  # if scheduleInfo does not exist, use the schedule object
                 if snapshot[field[0]] is None:
                     field_val = 0
-                elif isinstance(snapshot[field[0]], list) and snapshot[field[0]] != []:
+                elif isinstance(snapshot[field[0]], list):
                     field_val = len(snapshot[field[0]])
                 else:
                     field_val = snapshot[field[0]]
@@ -2051,134 +1969,69 @@ async def send_to_influx(payload):
     """
     global CURRENT_TIMESTAMP
     
-    original_lines = payload.splitlines()
-    payload_lines = len(original_lines)
-    if args.loglevel == 'DEBUG':
-        logging.debug('send_to_influx() received payload data with ' + str(payload_lines) + ' lines.')
-    # If "measurement" is '' or null, we cannot send data to InfluxDB, so error out, print payload, and return False
-    # Extract measurement name from the first line
-    first_line = payload.splitlines()[0] if payload else ''
-    measurement = first_line.split(",", 1)[0] if first_line else ''
-    if measurement is None or measurement == '':
-        logging.error('Measurement is empty or null. Cannot send data to InfluxDB.')
-        logging.error('Payload:\n' + str(payload))
-        return False
-    # If payload is 0 lines, we cannot send data to InfluxDB, so error out, print payload, and return False
-    if payload is None or payload == '' or payload.count('\n') == 0:
-        logging.error('Payload is empty or has no lines. Cannot send data to InfluxDB.')
-        logging.error('Payload:\n' + str(payload))
-        return False
-    # Strip trailing space from any misformatted lines, if any
-    stripped_lines = [line.rstrip() for line in original_lines]
-    payload_stripped = '\n'.join(stripped_lines)
-    # Ensure no lines were removed - compare line count before and after stripping
-    if len(original_lines) != len(stripped_lines):
-        logging.error('We have fewer lines after stripping trailing spaces. This may indicate mishandling.')
-        logging.error('Original payload had ' + str(len(original_lines)) + ' lines.')
-        logging.error('Stripped payload has ' + str(len(stripped_lines)) + ' lines.')
-        logging.error('Payload with stripped lines:\n' + payload_stripped)
-        return False
-    # Optionally, diff the payloads and log if there are changes
-    if args.loglevel == 'DEBUG' and payload != payload_stripped:
-        import difflib
-        diff = list(difflib.unified_diff(
-            payload.splitlines(),
-            payload_stripped.splitlines(),
-            fromfile='original',
-            tofile='stripped',
-            lineterm=''
-        ))
-        if diff:
-            logging.debug('Diff between original and stripped payload:\n' + '\n'.join(diff))
-        else:
-            logging.debug('No differences found between original and stripped payload.')
+    if not isinstance(payload, str):
+        raise InfluxWriteError('InfluxDB payload must be a string')
+    lines = [line.rstrip() for line in payload.splitlines()
+             if line.strip() and not line.startswith('#')]
+    if not lines:
+        logging.debug('No metric points to send to InfluxDB.')
+        return
+    payload_lines = len(lines)
+    measurement = lines[0].split(',', 1)[0].split(' ', 1)[0]
+    if not measurement:
+        raise InfluxWriteError('Measurement is empty. Cannot send data to InfluxDB.')
+    if not INFLUXDB3_AUTH_TOKEN:
+        raise InfluxWriteError('INFLUXDB3_AUTH_TOKEN is not set. Cannot send data to InfluxDB.')
+    if not INFLUX_DB:
+        raise InfluxWriteError('INFLUX_DB is not set. Cannot send data to InfluxDB.')
     
     # Inject timestamp to each line if CURRENT_TIMESTAMP is set
     if CURRENT_TIMESTAMP is not None:
-        import re
-        import datetime
         timestamped_lines = []
-        for line in stripped_lines:
-            if line.strip():  # Skip empty lines
-                # Check if line already has a timestamp at the end (space followed by digits)
-                # Pattern matches space followed by 10+ digits (typical Unix timestamp)
-                timestamp_pattern = r'\s+\d{10,}$'
-                if re.search(timestamp_pattern, line):
-                    # Replace existing timestamp with CURRENT_TIMESTAMP
-                    timestamped_line = re.sub(timestamp_pattern, ' ' + str(CURRENT_TIMESTAMP), line)
-                else:
-                    # Add timestamp (space + timestamp) to end of line
-                    timestamped_line = line.rstrip() + " " + str(CURRENT_TIMESTAMP)
-                timestamped_lines.append(timestamped_line)
-        payload = '\n'.join(timestamped_lines)
+        for line in lines:
+            # Replace an existing Unix timestamp or append the iteration timestamp.
+            timestamp_pattern = r'\s+\d{10,}$'
+            if re.search(timestamp_pattern, line):
+                line = re.sub(timestamp_pattern, ' ' + str(CURRENT_TIMESTAMP), line)
+            else:
+                line += " " + str(CURRENT_TIMESTAMP)
+            timestamped_lines.append(line)
+        lines = timestamped_lines
         # Log the timestamp being used
         iso_timestamp = datetime.datetime.fromtimestamp(CURRENT_TIMESTAMP, tz=datetime.timezone.utc).isoformat()
         logging.info(f'Using iteration timestamp: {CURRENT_TIMESTAMP} ({iso_timestamp}) for {payload_lines} lines')
-    else:
-        payload = payload_stripped
-    
-    # Configure SSL context for HTTPS connections to InfluxDB
-    ssl_context = None
+
     ca_cert_path = os.environ.get('INFLUXDB3_TLS_CA')
-    if ca_cert_path and os.path.exists(ca_cert_path):
-        import ssl
-        ssl_context = ssl.create_default_context(cafile=ca_cert_path)
-        logging.debug(f'Using CA certificate file for InfluxDB connection: {ca_cert_path}')
-    else:
-        import ssl
-        ssl_context = ssl.create_default_context()
-        logging.debug('Using default SSL context for InfluxDB connection')
-    
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session:
-        if INFLUXDB3_AUTH_TOKEN is None or INFLUXDB3_AUTH_TOKEN == '':
-            logging.error('INFLUXDB3_AUTH_TOKEN is not set. Cannot send data to InfluxDB.')
-            return False
-        if INFLUX_DB is None or INFLUX_DB == '':
-            logging.error('INFLUX_DB is not set. Cannot send data to InfluxDB.')
-            return False
-        urlPostEndpoint = f"https://{INFLUX_HOST}:{INFLUX_PORT}/api/v3/write_lp?db={INFLUX_DB}&precision=second"
-        headers = {
-            "Authorization": f"Bearer {INFLUXDB3_AUTH_TOKEN}",
-            "Content-Type": "text/plain; charset=utf-8"
-        }
-        # Use a shorter timeout to avoid hanging on S3 writes
-        timeout = aiohttp.ClientTimeout(total=30)  # 30-second timeout instead of default
-        async with session.post(url=urlPostEndpoint, data=payload, headers=headers, timeout=timeout) as db_session:
-            resp = db_session.status
-        await session.close()
-    if resp != 204:
-        logging.error('Failed to send metrics to InfluxDB. Measurement: ' +
-                      measurement + ', response code: ' + str(resp))
-        logging.error('Payload:\n' + str(payload))
-        return False
-    else:
-        # Do not log successful sends unless in DEBUG mode
-        if args.loglevel == 'DEBUG':
-            logging.debug('send_to_influx() for ' +
-                          measurement + ': response code: 204')
-        return True
+    try:
+        ssl_context = ssl.create_default_context(cafile=ca_cert_path or None)
+    except OSError as e:
+        raise InfluxWriteError(f'Cannot configure TLS for InfluxDB write of {measurement}: {e}') from e
+
+    url = f'https://{INFLUX_HOST}:{INFLUX_PORT}/api/v3/write_lp'
+    headers = {
+        'Authorization': f'Bearer {INFLUXDB3_AUTH_TOKEN}',
+        'Content-Type': 'text/plain; charset=utf-8',
+    }
+    params = {'db': INFLUX_DB, 'precision': 'second'}
+    timeout = aiohttp.ClientTimeout(total=30)
+    try:
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session:
+            async with session.post(url, params=params, data='\n'.join(lines),
+                                    headers=headers, timeout=timeout) as response:
+                if response.status != 204:
+                    raise InfluxWriteError(
+                        f'InfluxDB write failed for {measurement}: HTTP {response.status}')
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        raise InfluxWriteError(
+            f'InfluxDB write failed for {measurement}: {type(e).__name__}: {e}') from e
+    logging.debug('Wrote %s points to InfluxDB for %s.', payload_lines, measurement)
 
 
 async def _split_list(long_list: list) -> list:
     """
     Splits a long list into a list of shorter lists.
     """
-    list_length = len(long_list)
-    if list_length <= CHUNK_SIZE:
-        logging.info('List not long enough to split')
-        return long_list
-    else:
-        shorter_lists = [long_list[i:i + CHUNK_SIZE]
-                         for i in range(0, len(long_list), CHUNK_SIZE)]
-        logging.info('Split ' + str(len(long_list)) +
-                     ' long list using chunk size ' + str(CHUNK_SIZE))
-        if args.loglevel == 'DEBUG':
-            logging.debug('Lists created: ' +
-                          str(len(shorter_lists)) +
-                          ' . List printout:\n' +
-                          str(shorter_lists) +
-                          '.')
-        return shorter_lists
+    return [long_list[i:i + CHUNK_SIZE] for i in range(0, len(long_list), CHUNK_SIZE)]
 
 
 async def _send_function_stat(cluster_name, function, time_taken):
@@ -2190,8 +2043,8 @@ async def _send_function_stat(cluster_name, function, time_taken):
     
     try:
         await send_to_influx("sfc_metrics,cluster=" + cluster_name + ",function=" + function + " " + "time_taken=" + str(time_taken) + "\n")
-    except BaseException:
-        logging.error("Failed to send function stats to InfluxDB.")
+    except InfluxWriteError as e:
+        logging.error('Failed to send instrumentation for %s: %s', function, e)
     return
 
 
@@ -2201,36 +2054,15 @@ async def time_diff_epoch(t1: str, t2: str) -> tuple:
 
     Example: T1 is the start time and T2 is the end time. The function returns T1 in seconds since epoch and T2 as integer delta vs. T2.
     t1 and t2 are ISO 8601-formatted strings. The primary use case is to calculate the time difference between the snapshot creation time and expiration time so that we can tell how recent t1 is and how long before t2 expires.
-    If t2 is `null` (never), the function returns 2145844799 (end of Dec 31, 2037) as the expiration time.
+    If t2 is '0' (never), the function uses Dec 31, 2037 as the expiration time.
     """
-    create_time = t1
-    expiration_time = t2
-    try:
-        if t2 == '0':
-            dt_e = datetime.datetime(2037, 12, 31, 11, 59, 59)
-        else:
-            dt_e = datetime.datetime.strptime(
-                expiration_time, "%Y-%m-%dT%H:%M:%SZ")
-        dt_c = datetime.datetime.strptime(create_time, "%Y-%m-%dT%H:%M:%SZ")
-    except ValueError:
-        logging.error(
-            "Error parsing the timestamps: " +
-            str(create_time) +
-            " and " +
-            str(expiration_time) +
-            ". Exiting.")
-        exit(400)
-    try:
-        create_time_epoch = int(dt_c.timestamp())
-        ce_epoch = (create_time_epoch, int((dt_e - dt_c).total_seconds()))
-    except ValueError:
-        logging.error(
-            "Error parsing the timestamps: " +
-            str(create_time) +
-            " and " +
-            str(expiration_time) +
-            ". Exiting.")
-        exit(400)
+    timestamp_format = "%Y-%m-%dT%H:%M:%SZ"
+    dt_c = datetime.datetime.strptime(t1, timestamp_format).replace(tzinfo=datetime.timezone.utc)
+    if t2 == '0':
+        dt_e = datetime.datetime(2037, 12, 31, 11, 59, 59, tzinfo=datetime.timezone.utc)
+    else:
+        dt_e = datetime.datetime.strptime(t2, timestamp_format).replace(tzinfo=datetime.timezone.utc)
+    ce_epoch = (int(dt_c.timestamp()), int((dt_e - dt_c).total_seconds()))
     if args.loglevel == 'DEBUG':
         logging.debug("==> Time difference in seconds: " + str(ce_epoch) + ".")
     return ce_epoch
@@ -2242,12 +2074,10 @@ async def run_sf_task(task_func, session, auth):
     """
     try:
         await task_func(session, auth)
-    except aiohttp.ContentTypeError as e:
-        logging.error(f"ContentTypeError in {task_func.__name__}: {e}")
-    except aiohttp.ClientResponseError as e:
-        logging.error(f"ClientResponseError in {task_func.__name__}: {e}")
-    except Exception as e:
-        logging.error(f"Unhandled exception in {task_func.__name__}: {e}")
+    except (SolidFireRequestError, InfluxWriteError) as e:
+        logging.error('%s failed: %s', task_func.__name__, e)
+    except Exception:
+        logging.exception('Unexpected failure in %s', task_func.__name__)
 
 
 async def hi_freq_tasks(auth):
@@ -2375,16 +2205,7 @@ async def get_cluster_name(auth):
         headers=sf_headers, 
     ) as session:
         async with session.get(url, allow_redirects=True) as resp:
-            if resp.status != 200:
-                text = await resp.text()
-                logging.error(f"Failed to get cluster info. Status: {resp.status}, Response: {text}")
-                raise RuntimeError(f"Failed to get cluster info. Status: {resp.status}")
-            try:
-                result = await resp.json(content_type=None)
-            except Exception:
-                text = await resp.text()
-                logging.error(f"Failed to decode JSON: {text}")
-                raise
+            result = await _read_sf_response(resp, 'GetClusterInfo', allow_any_content_type=True)
     cluster_name = result['result']['clusterInfo']['name']
     time_end = round(time.time(), 3)
     time_taken = round(time_end - time_start, 3)
@@ -2794,7 +2615,8 @@ if __name__ == '__main__':
 
     try:
         asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit):
+    except KeyboardInterrupt:
         pass
-    except Exception as e:
-        logging.info("Exception: %s", str(e))
+    except Exception:
+        logging.exception("SFC terminated unexpectedly")
+        sys.exit(1)

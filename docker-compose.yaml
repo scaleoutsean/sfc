@@ -102,7 +102,7 @@ services:
     command: ["tail","-f","/dev/null"]
 
   grafana:
-    image: grafana/grafana:${GRAFANA_VERSION:-13.2-ubuntu}
+    image: grafana/grafana:${GRAFANA_VERSION:-13.2.8-ubuntu}
     container_name: grafana
     restart: unless-stopped
     ports:
