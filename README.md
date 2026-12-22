@@ -75,7 +75,7 @@ If using existing InfluxDB, ask the admin for access to a new `sfc` database. By
 Then download, install and run SFC with a **tagged release** (e.g. v1.2.3):
 
 ```sh
-git clone -b v2.3.2 https://github.com/scaleoutsean/sfc/
+git clone -b v2.3.3 https://github.com/scaleoutsean/sfc/
 cd sfc/sfc
 
 cp .env.example .env 
@@ -118,7 +118,7 @@ SFC verifies SolidFire TLS certificates by default. As a temporary workaround on
 Pre-built containers **will not work** by default if your SolidFire and InfluxDB don't have valid public TLS certificates or don't load them when they run. In such cases this below cannot work unless you build the containers yourself and include at least your CA into container image.
 
 ```sh
-docker run --name=sfc docker.io/scaleoutsean/sfc:v2.3.2 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
+docker run --name=sfc docker.io/scaleoutsean/sfc:v2.3.3 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
 ```
 
 For the entire stack (InfluxDB, SFC, etc.), prepare `.env` file and certificates:
