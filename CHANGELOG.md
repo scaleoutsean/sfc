@@ -28,6 +28,10 @@
   - [Changes in .v2](#changes-in-v2)
   - [Changes in .v1](#changes-in-v1)
 
+## Changes in v2.3.4
+
+- Changed: update apscheduler 3.11.3 to 3.11.4
+
 ## Changes in v2.3.3
 
 - Changed: fix typos in CHANGELOG.md
