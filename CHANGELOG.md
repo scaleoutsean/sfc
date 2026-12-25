@@ -1,6 +1,7 @@
 # Change Log
 
 - [Change Log](#change-log)
+  - [Changes in v2.3.4](#changes-in-v234)
   - [Changes in v2.3.3](#changes-in-v233)
   - [Changes in v2.3.2](#changes-in-v232)
   - [Changes in v2.3.1](#changes-in-v231)
