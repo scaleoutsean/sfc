@@ -147,7 +147,7 @@ docker compose -f docker-compose.yaml -f docker-compose.s3.yaml up -d
 ```
 
 The overlay uses the upstream `VERSITY_S3GW_IMAGE` and does not configure
-InfluxDB to use S3.
+InfluxDB to use S3 (change `--object-store` in InfluxDB to use S3).
 
 - S3 API listens on `127.0.0.1:${S3_PORT}` (container port `7070`).
 - Web UI listens on `127.0.0.1:${S3_WEBUI_PORT}` (container port `7443`) when enabled.
