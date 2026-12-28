@@ -75,7 +75,7 @@ If using existing InfluxDB, ask the admin for access to a new `sfc` database. By
 Then download, install and run SFC with a **tagged release** (e.g. v1.2.3):
 
 ```sh
-git clone -b v2.3.4 https://github.com/scaleoutsean/sfc/
+git clone -b v2.4.0 https://github.com/scaleoutsean/sfc/
 cd sfc/sfc
 
 cp .env.example .env 
@@ -118,7 +118,7 @@ SFC verifies SolidFire TLS certificates by default. As a temporary workaround on
 Pre-built containers **will not work** by default if your SolidFire and InfluxDB don't have valid public TLS certificates or don't load them when they run. In such cases this below cannot work unless you build the containers yourself and include at least your CA into container image.
 
 ```sh
-docker run --name=sfc docker.io/scaleoutsean/sfc:v2.3.4 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
+docker run --name=sfc docker.io/scaleoutsean/sfc:v2.4.0 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
 ```
 
 For the entire stack (InfluxDB, SFC, etc.), prepare `.env` file and certificates:
@@ -248,14 +248,13 @@ options:
                         medium-frequency collection interval in seconds. Default: 600
   -fl, --frequency-low [LO]
                         low-frequency collection interval in seconds. Default: 3600
-  -ex, --experimental   use this switch to enable collection of experimental metrics such as volume QoS histograms (interval: 600s, fixed). Default: (disabled, with switch absent)
+  -ex, --experimental   Enable additional experimental volume QoS histogram collection every 600 seconds. Disabled by default.
   -ll, --loglevel [{DEBUG,INFO,WARNING,ERROR,CRITICAL}]
                         log level for console output. Default: INFO
   -lf, --logfile [LOGFILE]
                         log file name. SFC logs only to console by default. Default: None
   -c, --ca-chain CA_CHAIN
-                        Optional CA certificate file(s) to be copied to the Ubuntu/Debian/Alpine OS certificate store. For multiple files, separate with commas (e.g., "ca1.crt,ca2.crt"). Can be set via
-                        CA_CHAIN environment variable. Users of other systems may import manually. Default: None
+                        Optional comma-separated PEM CA files to add to SFC TLS trust, without changing the OS certificate store. Can be set via CA_CHAIN. Default: None
   --insecure-sf         Disable TLS certificate verification for SolidFire API calls (insecure). Prefer using trusted CA certificates instead. Default: False
   --no-instrumenting    Disable function performance instrumentation to improve collection speed when InfluxDB writes are slow.
   -v, --version         Show program version and exit.
@@ -353,7 +352,7 @@ There are two main traps here:
 - Internally, within Docker or a Kubernetes namespace, services use orchestrator-internal DNS names. If they're to be accessed externally, TLS must be valid for external FQDN if your service (such as InfluxDB) is supposed to be accessed from SFC running in another namespace
 - If TLS certificate of the service you're connecting to isn't issued by a well-known CA you need to "load" the CA and IA certificates or embed them into the container
 
-SFC lets you load your own CA certificates, which is why it's possible to load one for Docker-internal and another for SolidFire.
+For Compose, `INFLUXDB3_TLS_CA` already points to the mounted InfluxDB CA. To add a mounted SolidFire CA at runtime, put `CA_CHAIN=/home/sfcuser/sfc_certs/sf_ca.crt` in `.env`. The public certificate at `./certs/sfc/sf_ca.crt` must be readable by the non-root container user; for an existing owner-only copy, use `chmod 644 ./certs/sfc/sf_ca.crt`. Do not change private key permissions. If `CA_CHAIN` is unset, SolidFire uses the image's trust store.
 
 One of the ways to solve this without loading them is to copy your certificate chain(s) into the container when building it and run `update-ca-certificates` in the process.
 
@@ -384,9 +383,9 @@ Grafana 12.1 has a bug which prevents proper loading of custom CAs. Later versio
 
 ![Grafana Data Source](./images/sfc-grafana-data-source-influxdb3-sql.png)
 
-Within the same Docker Compose, you'd access InfluxDB 3 at `https://influxdb:8181`, use **SQL** (or InfluxQL, if you prefer) query language. Documentation for dashboards and example queries can be found in [DOCUMENTATION](./docs/dashboards.md).
+Within the same Docker Compose, you'd access InfluxDB 3 at `https://influxdb:8181`, use **SQL** (or InfluxQL, if you prefer) query language. Documentation for dashboards and example queries can be found in [DOCUMENTATION](./docs/dashboards.md). If you use (enable) experimental collection, also check the [QoS Histograms document](./docs/qos_histograms.md).
 
-SFC defaults to naming its Data Source "SFC", but v2.1.0 doesn't have any Grafana integration, so you can use whatever Data Source name you want.
+SFC defaults to naming its Data Source "SFC", but you can use whatever Data Source name you want and manually import the sample dashboard if you want to use mine.
 
 ## SolidFire cluster administrator account with only read & reporting access
 
@@ -464,7 +463,7 @@ SFC puts an end to that and can handle clusters with 1000 volumes or even more.
   - Volume properties - needed for performance monitoring and storage management purposes
   - Volume performance - performance monitoring is one of top use cases
 - Medium and low frequency data: metrics that do not need to be collected every 60 seconds are collected at much higher intervals
-  - Everything else including experimental metrics
+  - Everything else except experimental metrics (QoS Histograms)
   - **NOTE:** when you build dashboards from these measurements, set dashboard time interval to 60 minutes (or longer) and wait, as you may otherwise see "No data" in Grafana until 61 minutes have passed. Or create a two tiered dashboard system (see [dashboards.md](./docs/dashboards.md) for details)
 - Because of different schedules and tasks, any stuck task (e.g. during MVIP fail-over) will fail on its own while others may fail or succeed on their own. Before (HCI Collector) a stuck task would stall all metrics gathering. In SFC v2, only one scheduled task can be active, so even if you're collecting on too short a schedule, failed collections will be logged and no second collection will start until the previous has finished
 

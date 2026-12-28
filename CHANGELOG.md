@@ -1,6 +1,7 @@
 # Change Log
 
 - [Change Log](#change-log)
+  - [Changes in v2.4.0](#changes-in-v240)
   - [Changes in v2.3.4](#changes-in-v234)
   - [Changes in v2.3.3](#changes-in-v233)
   - [Changes in v2.3.2](#changes-in-v232)
@@ -28,6 +29,12 @@
   - [Changes in .3](#changes-in-3)
   - [Changes in .v2](#changes-in-v2)
   - [Changes in .v1](#changes-in-v1)
+
+## Changes in v2.4.0
+
+- Document QoS Histogram behavior in `docs`
+- Properly enable QoS histograms with `-ex|--experimental`
+- Fix minor bug where overlapping collection that started before ongoing was done would "inherit" timestamp of the one that started before it
 
 ## Changes in v2.3.4
 

@@ -23,6 +23,7 @@ import aiohttp
 import asyncio
 import base64
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from contextvars import ContextVar
 import datetime
 from getpass import getpass
 import hashlib
@@ -32,7 +33,6 @@ from logging.handlers import RotatingFileHandler
 from logging.handlers import QueueHandler
 import json
 import os
-import platform
 import random
 import re
 import ssl
@@ -46,7 +46,7 @@ os.environ["PYTHONWARNINGS"] = "default"
 
 # =============== default vars ================================================
 
-VERSION = '2.3.4'
+VERSION = '2.4.0'
 
 # Create reporting-only admin user with read-only access to the SolidFire API.
 # Modify these five variables to match your environment if you want hardcoded
@@ -60,6 +60,7 @@ SF_MVIP = '192.168.1.34'
 SF_USERNAME = 'admin'
 SF_PASSWORD = '.....'
 SF_VERIFY_SSL = True  # SolidFire TLS verification; keep enabled by default
+CA_CHAIN_CONTEXT = None
 
 # TLS certificates for SolidFire API:
 # https://docs.aiohttp.org/en/stable/client_advanced.html#example-use-self-signed-certificate
@@ -78,8 +79,8 @@ CHUNK_SIZE = 24
 
 # Global iteration counter
 ITERATION = 0
-# Global timestamp for current iteration (seconds since epoch)
-CURRENT_TIMESTAMP = None
+# Collection timestamp scoped to each collector task (seconds since epoch).
+COLLECTION_TIMESTAMP = ContextVar('collection_timestamp', default=None)
 
 # Global variables - will be initialized based on configuration
 SF_JSON_PATH = '/json-rpc/12.5/'  # Default path, may be overridden
@@ -114,11 +115,32 @@ def _bool_from_env(var_name: str, default: bool = True) -> bool:
     return default
 
 
+def load_ca_chain(ca_chain):
+    cert_files = [path.strip() for path in (ca_chain or '').split(',') if path.strip()]
+    if not cert_files:
+        return None
+    context = ssl.create_default_context()
+    for cert_file in cert_files:
+        try:
+            context.load_verify_locations(cafile=cert_file)
+        except OSError as e:
+            raise OSError(f'Cannot load CA certificate {cert_file}: {e}') from e
+    logging.info('Loaded %d additional CA certificate file(s) for SFC.', len(cert_files))
+    return context
+
+
 def sf_ssl_for_connector():
     # aiohttp TCPConnector accepts ssl=False to disable certificate verification.
     if SF_VERIFY_SSL:
-        return ssl.create_default_context()
+        return CA_CHAIN_CONTEXT or ssl.create_default_context()
     return False
+
+
+def influx_ssl_context():
+    ca_cert_path = os.environ.get('INFLUXDB3_TLS_CA')
+    if ca_cert_path:
+        return ssl.create_default_context(cafile=ca_cert_path)
+    return CA_CHAIN_CONTEXT or ssl.create_default_context()
 
 
 def build_sf_connector(*, timeout_ceil_threshold=None, force_close=False):
@@ -833,8 +855,9 @@ async def volume_performance(session, auth, **kwargs):
                         k = field[0]
                         nk = field[1]
                         val = volume[k]
-                        if isinstance(
-                                val, float) or k == 'throttle' or k == 'volumeUtilization':
+                        if k in ('throttle', 'volumeUtilization'):
+                            val = str(float(val))
+                        elif isinstance(val, float):
                             val = str(val)
                         else:
                             val = str(val) + "i"
@@ -1035,7 +1058,6 @@ async def qos_histogram_processor(hg, **kwargs):
     """
     Process QoS histogram output from volume_qos_histograms function and send to InfluxDB.
     """
-    # histogram_types = ['belowMinIopsPercentages', 'minToMaxIopsPercentages', 'readBlockSizes', 'targetUtilizationPercentages', 'throttlePercentages', 'writeBlockSizes']
     histogram_types = [('belowMinIopsPercentages', 'below_min_iops_percentages'),
                        ('minToMaxIopsPercentages', 'min_to_max_iops_percentages'),
                        ('readBlockSizes', 'read_block_sizes'),
@@ -1094,10 +1116,10 @@ async def qos_histogram_processor(hg, **kwargs):
     n = 0
     volume_payload = ''
     volume_kvs_string = ''
-    for bucket_tuple, histogram_type in zip(hg_names, hg['histograms']):
+    for (histogram_type, measurement), bucket_tuple in zip(histogram_types, hg_names):
         volume_kvs_string = "histogram_" + \
-            histogram_types[n][1] + ",cluster=" + \
-            CLUSTER_NAME + ",name=" + vol_id_name[1] + " "
+            measurement + ",cluster=" + \
+            escape_influx_tag(CLUSTER_NAME) + ",name=" + escape_influx_tag(vol_id_name[1]) + " "
         kv_pair = ''
         for orig_bucket_name, sfc_bucket_name in bucket_tuple:
             kv_pair = kv_pair + sfc_bucket_name + '=' + \
@@ -1435,6 +1457,10 @@ async def cluster_capacity(session, auth):
     return
 
 
+def escape_influx_tag(value):
+    return str(value).replace('\\', '\\\\').replace(' ', '\\ ').replace(',', '\\,').replace('=', '\\=')
+
+
 async def qos_policies(session, auth):
     """
     Collect QoS policy configuration and send it to InfluxDB.
@@ -1442,15 +1468,12 @@ async def qos_policies(session, auth):
     time_start = round(time.time(), 3)
     result = await sf_api_post(session, 'ListQoSPolicies', {})
 
-    def escape_tag(value):
-        return str(value).replace('\\', '\\\\').replace(' ', '\\ ').replace(',', '\\,').replace('=', '\\=')
-
     payload = ''
     for policy in result['result']['qosPolicies']:
         qos = policy['qos']
         payload += (
-            "qos_policies,cluster=" + escape_tag(CLUSTER_NAME) +
-            ",qos_policy_name=" + escape_tag(policy['name']) + " " +
+            "qos_policies,cluster=" + escape_influx_tag(CLUSTER_NAME) +
+            ",qos_policy_name=" + escape_influx_tag(policy['name']) + " " +
             "qos_policy_id=" + str(policy['qosPolicyID']) + "i," +
             "qos_policy_qos_min_iops=" + str(qos['minIOPS']) + "i," +
             "qos_policy_qos_max_iops=" + str(qos['maxIOPS']) + "i," +
@@ -1860,11 +1883,8 @@ async def list_database():
         'Content-Type': 'application/json'
     }
     
-    # Create SSL context if TLS CA is specified
-    ssl_context = None
-    if os.environ.get('INFLUXDB3_TLS_CA'):
-        ssl_context = ssl.create_default_context(cafile=os.environ.get('INFLUXDB3_TLS_CA'))
-    
+    ssl_context = influx_ssl_context()
+
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session:
         async with session.get(url, headers=headers) as r:
             if r.status == 200:
@@ -1917,11 +1937,8 @@ async def create_database_v3(INFLUX_DB):
                 'Content-Type': 'application/json'
             }
             
-            # Create SSL context if TLS CA is specified
-            ssl_context = None
-            if os.environ.get('INFLUXDB3_TLS_CA'):
-                ssl_context = ssl.create_default_context(cafile=os.environ.get('INFLUXDB3_TLS_CA'))
-            
+            ssl_context = influx_ssl_context()
+
             logging.info(f"Attempt {attempt}/{max_retries}: Attempting to create database '{INFLUX_DB}' using InfluxDB3 API")
             
             try:
@@ -1967,8 +1984,6 @@ async def send_to_influx(payload):
     """
     Send received payload to InfluxDB 3 over HTTPS.
     """
-    global CURRENT_TIMESTAMP
-    
     if not isinstance(payload, str):
         raise InfluxWriteError('InfluxDB payload must be a string')
     lines = [line.rstrip() for line in payload.splitlines()
@@ -1985,25 +2000,24 @@ async def send_to_influx(payload):
     if not INFLUX_DB:
         raise InfluxWriteError('INFLUX_DB is not set. Cannot send data to InfluxDB.')
     
-    # Inject timestamp to each line if CURRENT_TIMESTAMP is set
-    if CURRENT_TIMESTAMP is not None:
+    timestamp = COLLECTION_TIMESTAMP.get()
+    if timestamp is not None:
         timestamped_lines = []
         for line in lines:
             # Replace an existing Unix timestamp or append the iteration timestamp.
             timestamp_pattern = r'\s+\d{10,}$'
             if re.search(timestamp_pattern, line):
-                line = re.sub(timestamp_pattern, ' ' + str(CURRENT_TIMESTAMP), line)
+                line = re.sub(timestamp_pattern, ' ' + str(timestamp), line)
             else:
-                line += " " + str(CURRENT_TIMESTAMP)
+                line += " " + str(timestamp)
             timestamped_lines.append(line)
         lines = timestamped_lines
         # Log the timestamp being used
-        iso_timestamp = datetime.datetime.fromtimestamp(CURRENT_TIMESTAMP, tz=datetime.timezone.utc).isoformat()
-        logging.info(f'Using iteration timestamp: {CURRENT_TIMESTAMP} ({iso_timestamp}) for {payload_lines} lines')
+        iso_timestamp = datetime.datetime.fromtimestamp(timestamp, tz=datetime.timezone.utc).isoformat()
+        logging.info(f'Using collection timestamp: {timestamp} ({iso_timestamp}) for {payload_lines} lines')
 
-    ca_cert_path = os.environ.get('INFLUXDB3_TLS_CA')
     try:
-        ssl_context = ssl.create_default_context(cafile=ca_cert_path or None)
+        ssl_context = influx_ssl_context()
     except OSError as e:
         raise InfluxWriteError(f'Cannot configure TLS for InfluxDB write of {measurement}: {e}') from e
 
@@ -2068,16 +2082,19 @@ async def time_diff_epoch(t1: str, t2: str) -> tuple:
     return ce_epoch
 
 
-async def run_sf_task(task_func, session, auth):
+async def run_sf_task(task_func, session, auth, *, timestamp):
     """
     Helper to run a SolidFire task with error handling for aiohttp and general exceptions.
     """
+    token = COLLECTION_TIMESTAMP.set(timestamp)
     try:
         await task_func(session, auth)
     except (SolidFireRequestError, InfluxWriteError) as e:
         logging.error('%s failed: %s', task_func.__name__, e)
     except Exception:
         logging.exception('Unexpected failure in %s', task_func.__name__)
+    finally:
+        COLLECTION_TIMESTAMP.reset(token)
 
 
 async def hi_freq_tasks(auth):
@@ -2086,15 +2103,14 @@ async def hi_freq_tasks(auth):
 
     May call some non-time-sensitive functions if their output is essential for gathering time-sensitive metrics.
     """
-    time_start = round(time.time(), 3)
-    global ITERATION, CURRENT_TIMESTAMP
+    time_start = time.time()
+    timestamp = int(time_start)
+    global ITERATION
     ITERATION += 1
-    # Set global timestamp for this iteration cycle (all tasks in this cycle will use this)
-    CURRENT_TIMESTAMP = int(time.time())
     logging.info(
         "==> ITERATION " +
         str(ITERATION) +
-        " of high-frequency tasks. Timestamp: " + str(CURRENT_TIMESTAMP) + 
+        " of high-frequency tasks. Timestamp: " + str(timestamp) +
         " (will be used by all tasks in this cycle)")
     
     session = aiohttp.ClientSession(
@@ -2106,7 +2122,7 @@ async def hi_freq_tasks(auth):
     logging.info('High-frequency tasks: ' + str(len(task_list)))
     bg_tasks = set()
     for t in task_list:
-        task = asyncio.create_task(run_sf_task(t, session, auth))
+        task = asyncio.create_task(run_sf_task(t, session, auth, timestamp=timestamp))
         bg_tasks.add(task)
         task.add_done_callback(bg_tasks.discard)
     await asyncio.gather(*bg_tasks)
@@ -2122,7 +2138,8 @@ async def med_freq_tasks(auth):
     """
     Run medium-frequency (5-30 min interval) tasks for less time-sensitive operation data.
     """
-    time_start = round(time.time(), 3)
+    time_start = time.time()
+    timestamp = int(time_start)
     session = aiohttp.ClientSession(
         connector=build_sf_connector(timeout_ceil_threshold=15),
         headers=sf_headers
@@ -2131,7 +2148,7 @@ async def med_freq_tasks(auth):
     logging.info('Medium-frequency tasks: ' + str(len(task_list)))
     bg_tasks = set()
     for t in task_list:
-        task = asyncio.create_task(run_sf_task(t, session, auth))
+        task = asyncio.create_task(run_sf_task(t, session, auth, timestamp=timestamp))
         bg_tasks.add(task)
         task.add_done_callback(bg_tasks.discard)
     await asyncio.gather(*bg_tasks)
@@ -2147,7 +2164,8 @@ async def lo_freq_tasks(auth):
     """
     Run low-frequency (0.5-3 hour interval) tasks for non-time-sensitive metrics and events.
     """
-    time_start = round(time.time(), 3)
+    time_start = time.time()
+    timestamp = int(time_start)
     session = aiohttp.ClientSession(
         connector=build_sf_connector(timeout_ceil_threshold=30),
         headers=sf_headers
@@ -2157,7 +2175,7 @@ async def lo_freq_tasks(auth):
     logging.info('Low-frequency tasks: ' + str(len(task_list)))
     bg_tasks = set()
     for t in task_list:
-        task = asyncio.create_task(run_sf_task(t, session, auth))
+        task = asyncio.create_task(run_sf_task(t, session, auth, timestamp=timestamp))
         bg_tasks.add(task)
         task.add_done_callback(bg_tasks.discard)
     await asyncio.gather(*bg_tasks)
@@ -2171,27 +2189,14 @@ async def lo_freq_tasks(auth):
 
 async def experimental(auth):
     """
-    Runs one or more medium-frequency and experimental collector tasks.
+    Run the opt-in QoS histogram collector.
     """
-    time_start = round(time.time(), 3)
-    session = aiohttp.ClientSession(
+    timestamp = int(time.time())
+    async with aiohttp.ClientSession(
         connector=build_sf_connector(timeout_ceil_threshold=20),
         headers=sf_headers
-    )
-    task_list = [schedules, snapshot_groups, volume_qos_histograms]
-    logging.info('Experimental tasks: ' + str(len(task_list)))
-    bg_tasks = set()
-    for t in task_list:
-        task = asyncio.create_task(run_sf_task(t, session, auth))
-        bg_tasks.add(task)
-        task.add_done_callback(bg_tasks.discard)
-    await asyncio.gather(*bg_tasks)
-    await session.close()
-    time_end = round(time.time(), 3)
-    time_taken = max(0.0, round(time.time() - time_start, 3))
-    logging.info('Completed combined experimental collection. Sending to InfluxDB next. Time taken: ' +
-                 str(time_taken) + ' seconds.')
-    return
+    ) as session:
+        await run_sf_task(volume_qos_histograms, session, auth, timestamp=timestamp)
 
 
 async def get_cluster_name(auth):
@@ -2254,6 +2259,8 @@ async def main():
     scheduler.add_job(hi_freq_tasks, 'interval', seconds=INT_HI_FREQ, max_instances=1, args=[auth])
     scheduler.add_job(med_freq_tasks, 'interval', seconds=INT_MED_FREQ, max_instances=1, args=[auth])
     scheduler.add_job(lo_freq_tasks, 'interval', seconds=INT_LO_FREQ, max_instances=1, args=[auth])
+    if args.experimental:
+        scheduler.add_job(experimental, 'interval', seconds=INT_EXPERIMENTAL_FREQ, max_instances=1, args=[auth])
     scheduler.start()
     while True:
         await asyncio.sleep(3600)
@@ -2263,6 +2270,7 @@ async def run_all_sf_tasks(auth):
     """
     Create dedicated session for SolidFire API calls with correct auth and headers, and run all SF tasks.
     """
+    timestamp = int(time.time())
     async with aiohttp.ClientSession(
         connector=build_sf_connector(),
         headers=sf_headers
@@ -2285,7 +2293,7 @@ async def run_all_sf_tasks(auth):
             volumes]
         bg_tasks = set()
         for t in task_list:
-            task = asyncio.create_task(run_sf_task(t, session, auth))
+            task = asyncio.create_task(run_sf_task(t, session, auth, timestamp=timestamp))
             bg_tasks.add(task)
             task.add_done_callback(bg_tasks.discard)
         await asyncio.gather(*bg_tasks)
@@ -2403,7 +2411,7 @@ if __name__ == '__main__':
         '--experimental',
         action='store_true',
         required=False,
-        help='use this switch to enable collection of experimental metrics such as volume QoS histograms (interval: 600s, fixed). Default: (disabled, with switch absent)')
+        help='Enable experimental volume QoS histogram collection every 600 seconds. Disabled by default.')
     parser.add_argument('-ll', '--loglevel', nargs='?', const=1, type=str, default='INFO', required=False, choices=(
         'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'), help='log level for console output. Default: INFO')
     parser.add_argument('-lf', '--logfile', nargs='?', const=1, type=str, default=None,
@@ -2414,7 +2422,7 @@ if __name__ == '__main__':
         type=str,
         default=os.environ.get('CA_CHAIN'),
         required=False,
-        help='Optional CA certificate file(s) to be copied to the Ubuntu/Debian/Alpine OS certificate store. For multiple files, separate with commas (e.g., "ca1.crt,ca2.crt"). Can be set via CA_CHAIN environment variable. Users of other systems may import manually. Default: None')
+        help='Optional comma-separated PEM CA files to add to SFC TLS trust, without changing the OS certificate store. Can be set via CA_CHAIN. Default: None')
     parser.add_argument(
         '--insecure-sf',
         action='store_true',
@@ -2572,40 +2580,12 @@ if __name__ == '__main__':
         except:
             return False
 
-    # Handle CA certificate import (only for non-container environments)
-    if args.ca_chain is not None and platform.system() == 'Linux' and not is_running_in_container():
+    if SF_VERIFY_SSL or not os.environ.get('INFLUXDB3_TLS_CA'):
         try:
-            import distro
-            if distro.id() in ['ubuntu', 'debian', 'alpine']:
-                # Parse comma-separated certificate files
-                cert_files = [f.strip() for f in args.ca_chain.split(',') if f.strip()]
-                logging.info(f'Processing {len(cert_files)} CA certificate file(s).')
-                all_files_exist = True
-                for cert_file in cert_files:
-                    if not os.path.exists(cert_file):
-                        logging.error(f'CA certificate file not found: {cert_file}')
-                        all_files_exist = False
-                
-                if all_files_exist:
-                    for cert_file in cert_files:
-                        logging.info(f'Copying CA certificate {cert_file} to OS certificate store.')
-                        os.system(f'sudo cp {cert_file} /usr/local/share/ca-certificates/')
-                        # chmod 644 is required for the file to be picked up by update-ca-certificates
-                        cert_basename = os.path.basename(cert_file)
-                        os.system(f'sudo chmod 644 /usr/local/share/ca-certificates/{cert_basename}')
-                    
-                    os.system('sudo update-ca-certificates')
-                    logging.info('OS certificate store refreshed with all CA certificates.')
-                else:
-                    logging.error('One or more CA certificate files not found. Exiting.')
-                    sys.exit(1)
-        except ImportError:
-            logging.warning('distro module not available, skipping OS certificate import')
-    elif args.ca_chain is not None and is_running_in_container():
-        # Parse comma-separated certificate files
-        cert_files = [f.strip() for f in args.ca_chain.split(',') if f.strip()]
-        cert_count = len(cert_files)
-        logging.info(f'Running in container - {cert_count} CA certificate(s) specified. Certificate handling should be done via Dockerfile or volume mounts')
+            CA_CHAIN_CONTEXT = load_ca_chain(args.ca_chain)
+        except OSError as e:
+            logging.error('%s', e)
+            sys.exit(1)
 
     # The below works for SolidFire 12.5, 12.7 or a higher v12
     SF_MVIP = args.mvip

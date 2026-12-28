@@ -257,7 +257,7 @@ This is what's collected by default. Volume properties and statistics are collec
 
 ### Experimental measurements
 
-These are activated by passing `-ex` to SFC and you can see what they do and how at [the bottom of this page](#data-and-queries-for-experimental-measurements).
+Pass `-ex` to SFC to enable [QoS histogram collection](#qos-histograms-histogram_). Other collection schedules are unchanged.
 
 As you will notice later, not all measurements are conductive to easy visualization in Grafana. On the one hand that's because they are strings which may require more work, on the other the idea is they may be useful for reporting and querying outside of Grafana.
 
@@ -961,90 +961,116 @@ While the details of all measurements are subject to change, these are more like
 
 #### QoS Histograms (`histogram_*`)
 
-QoS histograms are *not* collected by default. You may enable QoS histogram collection with a switch (`sfc.py -h`).
+See [SolidFire QoS histograms](qos_histograms.md) for the measurement mapping,
+workload results, and sampling limits. Add `--experimental` (or `-ex`) to
+SFC's startup arguments to collect histograms every 600 seconds. The first run
+waits one interval plus a 5–10 second collection delay. The tables appear
+after the first successful write. For Compose, add the flag to the `sfc`
+service's `command` list.
 
-- histogram_below_min_iops_percentages
-- histogram_min_to_max_iops_percentages
-- histogram_read_block_sizes
-- histogram_target_utilization_percentage
-- histogram_throttle_percentages
-- histogram_write_block_sizes
+Plot **differences between snapshots**, not averages or last values of the
+raw counters. The examples select volume ID `1` in cluster `prod`; substitute
+your cluster and volume ID. The collector writes `id` as an integer **field**.
+SQL partitions by cluster, ID, and name. InfluxQL filters by ID and groups by
+the `cluster` and `name` tags to keep separate series apart.
 
-These metrics correspond to the names from the SolidFire API, so you can refer to the SolidFire documentation.
+Each result is labeled with the later snapshot's timestamp. The first snapshot
+inside the range has no previous sample in these examples. Negative deltas
+are omitted or shown as null per bucket, not replaced with zero. A missing
+collection leaves a longer interval between snapshots. Choose a dashboard
+range that includes at least two collections.
 
-SFC changes names of histogram buckets to be Grafana-friendly, but it's easy to tell which SFC bucket name corresponds to the original bucket name from the original histogram object.
+##### Write block sizes: operations per collection interval
 
-I've tried hard to find a way to use this information, and haven't been successful so far. Histograms are by default disabled as I'm not certain of their usefulness, but you may enable them from the CLI (`-h`) and try to figure them out (histogram_below_min_iops_percentages and histogram_min_to_max_iops_percentages).
-
-Write block sizes visualized using Time Series:
-
-- SQL:
-
-```sql
-SELECT 
-  date_trunc('minute', time) AS time_bucket,
-  id,
-  AVG(b_000512_to_004095) AS avg_b_000512_to_004095,
-  AVG(b_004096_to_008191) AS avg_b_004096_to_008191,
-  AVG(b_008192_to_016383) AS avg_b_008192_to_016383,
-  AVG(b_016384_to_032767) AS avg_b_016384_to_032767,
-  AVG(b_032768_to_65535) AS avg_b_032768_to_65535,
-  AVG(b_065536_to_131071) AS avg_b_065536_to_131071,
-  AVG(b_131072_plus) AS avg_b_131072_plus
-FROM histogram_write_block_sizes 
-WHERE id = '134' AND time >= $__timeFrom AND time <= $__timeTo
-GROUP BY time_bucket, id
-ORDER BY time_bucket
-```
-
-- InfluxQL:
+SQL:
 
 ```sql
-SELECT "b_000512_to_004095", "b_004096_to_008191", "b_008192_to_016383", "b_016384_to_032767", "b_032768_to_65535", "b_065536_to_131071", "b_131072_plus" 
-  FROM "histogram_write_block_sizes" 
-  WHERE ("id"::tag = '134') AND $timeFilter 
-  GROUP BY "id"::tag
+WITH deltas AS (
+ SELECT time, name,
+   b_000512_to_004095 - LAG(b_000512_to_004095) OVER w AS d1,
+   b_004096_to_008191 - LAG(b_004096_to_008191) OVER w AS d2,
+   b_008192_to_016383 - LAG(b_008192_to_016383) OVER w AS d3,
+   b_016384_to_032767 - LAG(b_016384_to_032767) OVER w AS d4,
+   b_032768_to_65535 - LAG(b_032768_to_65535) OVER w AS d5,
+   b_065536_to_131071 - LAG(b_065536_to_131071) OVER w AS d6,
+   b_131072_plus - LAG(b_131072_plus) OVER w AS d7
+ FROM histogram_write_block_sizes
+ WHERE cluster = 'prod' AND id = 1 AND $__timeFilter(time)
+ WINDOW w AS (PARTITION BY cluster, id, name ORDER BY time)
+)
+SELECT time, name,
+ CASE WHEN d1 >= 0 THEN d1 END AS writes_512_to_4095_bytes,
+ CASE WHEN d2 >= 0 THEN d2 END AS writes_4096_to_8191_bytes,
+ CASE WHEN d3 >= 0 THEN d3 END AS writes_8192_to_16383_bytes,
+ CASE WHEN d4 >= 0 THEN d4 END AS writes_16384_to_32767_bytes,
+ CASE WHEN d5 >= 0 THEN d5 END AS writes_32768_to_65535_bytes,
+ CASE WHEN d6 >= 0 THEN d6 END AS writes_65536_to_131071_bytes,
+ CASE WHEN d7 >= 0 THEN d7 END AS writes_131072_bytes_plus
+FROM deltas
+ORDER BY time
 ```
 
-![Volume QoS Histogram - write block size for a volume](../images/sfc-example-dashboard-08-volume-qos-histograms-write-block-sizes.png)
-
-You can't see much unless you hover over the graph and then you'd see data points broken down by request size (0.5 to 4 KiB, 4-8 KiB, etc.). But you can see that one band or bucket (shown in yellow) occupies almost 50% of all IO. That's 4-8 KiB requests, and this client is (an idle) MS SQL Server 2022.
-
-This example is for Heatmap from the same QoS histogram.
-
-- SQL:
+InfluxQL:
 
 ```sql
-SELECT 
-  date_trunc('minute', time) AS time_bucket,
-  id,
-  LAST_VALUE(b_01_to_19) AS last_b_01_to_19,
-  LAST_VALUE(b_20_to_39) AS last_b_20_to_39,
-  LAST_VALUE(b_40_to_59) AS last_b_40_to_59,
-  LAST_VALUE(b_60_to_79) AS last_b_60_to_79,
-  LAST_VALUE(b_80_to_100) AS last_b_80_to_100
-FROM histogram_below_min_iops_percentages 
-WHERE id = '134' AND time >= $__timeFrom AND time <= $__timeTo
-GROUP BY time_bucket, id
-ORDER BY time_bucket
+SELECT NON_NEGATIVE_DIFFERENCE("b_000512_to_004095") AS "writes_512_to_4095_bytes",
+      NON_NEGATIVE_DIFFERENCE("b_004096_to_008191") AS "writes_4096_to_8191_bytes",
+      NON_NEGATIVE_DIFFERENCE("b_008192_to_016383") AS "writes_8192_to_16383_bytes",
+      NON_NEGATIVE_DIFFERENCE("b_016384_to_032767") AS "writes_16384_to_32767_bytes",
+      NON_NEGATIVE_DIFFERENCE("b_032768_to_65535") AS "writes_32768_to_65535_bytes",
+      NON_NEGATIVE_DIFFERENCE("b_065536_to_131071") AS "writes_65536_to_131071_bytes",
+      NON_NEGATIVE_DIFFERENCE("b_131072_plus") AS "writes_131072_bytes_plus"
+FROM "histogram_write_block_sizes"
+WHERE "cluster" = 'prod' AND "id"::field = 1 AND $timeFilter
+GROUP BY "cluster", "name"
 ```
 
-- InfluxQL:
+##### Below Min IOPS: estimated seconds per collection interval
+
+At the observed 500 ms cadence, divide a bucket's sample delta by `2.0`.
+The 60–79% series counts time at 60–79% **of Min IOPS**, not time with a
+60–79% shortfall. Remove `/ 2.0` to graph sample counts instead.
+
+SQL:
 
 ```sql
-SELECT last("b_01_to_19") 
-  AS "alias", last("b_20_to_39") 
-  AS "alias", last("b_40_to_59") 
-  AS "alias", last("b_60_to_79") 
-  AS "alias", last("b_80_to_100") 
-  AS "alias" FROM "histogram_below_min_iops_percentages" 
-  WHERE ("id"::tag = '134') AND $timeFilter 
-  GROUP BY time($__interval)
+WITH deltas AS (
+ SELECT time, name,
+   b_01_to_19 - LAG(b_01_to_19) OVER w AS d1,
+   b_20_to_39 - LAG(b_20_to_39) OVER w AS d2,
+   b_40_to_59 - LAG(b_40_to_59) OVER w AS d3,
+   b_60_to_79 - LAG(b_60_to_79) OVER w AS d4,
+   b_80_to_100 - LAG(b_80_to_100) OVER w AS d5
+ FROM histogram_below_min_iops_percentages
+ WHERE cluster = 'prod' AND id = 1 AND $__timeFilter(time)
+ WINDOW w AS (PARTITION BY cluster, id, name ORDER BY time)
+)
+SELECT time, name,
+ CASE WHEN d1 >= 0 THEN d1 / 2.0 END AS seconds_at_01_to_19_pct,
+ CASE WHEN d2 >= 0 THEN d2 / 2.0 END AS seconds_at_20_to_39_pct,
+ CASE WHEN d3 >= 0 THEN d3 / 2.0 END AS seconds_at_40_to_59_pct,
+ CASE WHEN d4 >= 0 THEN d4 / 2.0 END AS seconds_at_60_to_79_pct,
+ CASE WHEN d5 >= 0 THEN d5 / 2.0 END AS seconds_at_80_to_100_pct
+FROM deltas
+ORDER BY time
 ```
 
-This is why I consider QoS Histograms experimental - until I understand what this below means, I see no point in collecting that data and wasting disk space. Deep-colored vertical orange bars mean most counts were low percentage numbers. But does that mean that most time was spent between Min and Max (histogram_min_to_max_iops_percentages) or that within time spent below Min IOPS, most of it was 01-19% of Min IOPS? I don't know.
+InfluxQL:
 
-![Volume QoS Histogram - write block size for a volume](../images/sfc-example-dashboard-09-volume-qos-histograms-time-below-min-iops.png)
+```sql
+SELECT NON_NEGATIVE_DIFFERENCE("b_01_to_19") / 2.0 AS "seconds_at_01_to_19_pct",
+      NON_NEGATIVE_DIFFERENCE("b_20_to_39") / 2.0 AS "seconds_at_20_to_39_pct",
+      NON_NEGATIVE_DIFFERENCE("b_40_to_59") / 2.0 AS "seconds_at_40_to_59_pct",
+      NON_NEGATIVE_DIFFERENCE("b_60_to_79") / 2.0 AS "seconds_at_60_to_79_pct",
+      NON_NEGATIVE_DIFFERENCE("b_80_to_100") / 2.0 AS "seconds_at_80_to_100_pct"
+FROM "histogram_below_min_iops_percentages"
+WHERE "cluster" = 'prod' AND "id"::field = 1 AND $timeFilter
+GROUP BY "cluster", "name"
+```
+
+For a coarser chart, sum the deltas **after** calculating them. Grouping raw
+counters into time buckets first can hide a reset or shift activity across a
+time boundary.
 
 #### Schedules (`schedules`)
 

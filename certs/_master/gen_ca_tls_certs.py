@@ -580,7 +580,7 @@ def maybe_download_solidfire_certificate(download_mode: str = "auto", solidfire_
     # Keep compose runtime mount path in sync.
     sfc_runtime_certs_dir = pathlib.Path("./certs/sfc")
     _ensure_dir(sfc_runtime_certs_dir)
-    _write_text_file(sfc_runtime_certs_dir / "sf_ca.crt", pem_data)
+    _write_text_file(sfc_runtime_certs_dir / "sf_ca.crt", pem_data, mode=0o644)
 
     logging.info("Saved SolidFire certificate to %s", solidfire_cert_path)
     logging.info("Synced SolidFire trust cert to ./sfc/certs/sf_ca.crt and ./certs/sfc/sf_ca.crt")

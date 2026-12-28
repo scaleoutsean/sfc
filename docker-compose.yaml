@@ -47,13 +47,15 @@ services:
     group_add:
       - "${INFLUXDB_GID:-1000}"
     command: ["--no-instrumenting"]
+    # To enable QoS Histogras *in addition* to other instrumentation, use the appropriate command-line flags here.
+    # command: ["--no-instrumenting", "-ex"]
     environment:
       INFLUX_HOST: influxdb
       INFLUX_PORT: ${INFLUXDB_PORT}
       INFLUX_DB: ${INFLUXDB_DB}
       INFLUXDB3_AUTH_TOKEN_FILE: /influxdb_tokens/sfc.token
       INFLUXDB3_TLS_CA: /home/sfcuser/sfc_certs/ca.crt
-      CA_CHAIN: /home/sfcuser/sfc_certs/sf_ca.crt,/home/sfcuser/sfc_certs/influxdb_ca.crt
+      CA_CHAIN: ${CA_CHAIN:-}
       TZ: UTC
       INT_HI_FREQ: ${SFC_HI_FREQ}
       INT_MED_FREQ: ${SFC_MED_FREQ}
