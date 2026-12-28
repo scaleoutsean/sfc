@@ -10,6 +10,9 @@ appear after corresponding data has been written. Absence here does not mean
 that a collector or feature is unsupported. System tables are excluded.
 No metric values, credentials, or cluster identifiers are included.
 
+In version v2.4.1, `schedules` appear as well while QoS histogram tables (if enabled) 
+contain additional fields. See the queries at the bottom to check your current schema.
+
 ## Summary
 
 | Measurement | Columns | Tags | Numeric fields | String fields |
@@ -215,6 +218,9 @@ Run these read-only commands from the repository root to inspect changes
 after enabling additional collectors or configuring more SolidFire features:
 
 ```sh
+docker compose exec -T utils influxdb3 query --database sfc "SHOW TABLES" --format json |
+  jq -r '.[] | select(.table_schema == "iox") | .table_name'
+
 docker compose exec utils influxdb3 query --database sfc \
   'SELECT * FROM system.influxdb_schema ORDER BY measurement, key'
 

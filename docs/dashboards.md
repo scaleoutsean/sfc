@@ -33,22 +33,12 @@
     - [Volume performance (`volume_performance`)](#volume-performance-volume_performance)
     - [Data and queries for experimental measurements](#data-and-queries-for-experimental-measurements)
       - [QoS Histograms (`histogram_*`)](#qos-histograms-histogram_)
+        - [Write block sizes: operations per collection interval](#write-block-sizes-operations-per-collection-interval)
+        - [Below Min IOPS: estimated seconds per collection interval](#below-min-iops-estimated-seconds-per-collection-interval)
       - [Schedules (`schedules`)](#schedules-schedules)
       - [Snapshots (`snapshots`)](#snapshots-snapshots)
       - [Snapshot groups (`snapshot_groups`)](#snapshot-groups-snapshot_groups)
   - [List of Influx tables in SFC](#list-of-influx-tables-in-sfc)
-    - [Table: account\_efficiency](#table-account_efficiency)
-    - [Table: accounts](#table-accounts)
-    - [Table: cluster\_capacity](#table-cluster_capacity)
-    - [Table: cluster\_faults](#table-cluster_faults)
-    - [Table: cluster\_performance](#table-cluster_performance)
-    - [Table: cluster\_version](#table-cluster_version)
-    - [Table: drive\_stats](#table-drive_stats)
-    - [Table: node\_performance](#table-node_performance)
-    - [Table: volume\_efficiency](#table-volume_efficiency)
-    - [Table: volume\_performance](#table-volume_performance)
-    - [Table: volumes](#table-volumes)
-    - [Table: qos\_policies](#table-qos_policies)
 
 ## Grafana version
 
@@ -257,7 +247,7 @@ This is what's collected by default. Volume properties and statistics are collec
 
 ### Experimental measurements
 
-Pass `-ex` to SFC to enable [QoS histogram collection](#qos-histograms-histogram_). Other collection schedules are unchanged.
+Pass `-ex` to SFC to enable [QoS histogram collection](#qos-histograms-histogram_). Other collection schedules are unchanged if experimental is enabled.
 
 As you will notice later, not all measurements are conductive to easy visualization in Grafana. On the one hand that's because they are strings which may require more work, on the other the idea is they may be useful for reporting and querying outside of Grafana.
 
@@ -968,8 +958,8 @@ waits one interval plus a 5–10 second collection delay. The tables appear
 after the first successful write. For Compose, add the flag to the `sfc`
 service's `command` list.
 
-Plot **differences between snapshots**, not averages or last values of the
-raw counters. The examples select volume ID `1` in cluster `prod`; substitute
+Plot **differences between snapshots**, not averages or last values of
+cumulative fields. The examples select volume ID `1` in cluster `prod`; substitute
 your cluster and volume ID. The collector writes `id` as an integer **field**.
 SQL partitions by cluster, ID, and name. InfluxQL filters by ID and groups by
 the `cluster` and `name` tags to keep separate series apart.
@@ -1027,30 +1017,37 @@ GROUP BY "cluster", "name"
 
 ##### Below Min IOPS: estimated seconds per collection interval
 
-At the observed 500 ms cadence, divide a bucket's sample delta by `2.0`.
-The 60–79% series counts time at 60–79% **of Min IOPS**, not time with a
-60–79% shortfall. Remove `/ 2.0` to graph sample counts instead.
+Use the cumulative float fields ending in `_estimated_seconds`; no cadence
+conversion is needed in the query. The 60–79% series estimates time at
+60–79% **of Min IOPS**, not time with a 60–79% shortfall. To graph sample
+counts instead, use the corresponding fields without the suffix.
+
+The estimates assume 0.5 seconds per sample by default. Override that with
+`--qos-histogram-sample-seconds SECONDS` if you observe a different cadence.
+Use a range with at least two snapshots written with the new fields, and
+do not compare snapshots written with different cadence settings. To query
+older data, multiply the raw count delta by the assumed seconds per sample.
 
 SQL:
 
 ```sql
 WITH deltas AS (
  SELECT time, name,
-   b_01_to_19 - LAG(b_01_to_19) OVER w AS d1,
-   b_20_to_39 - LAG(b_20_to_39) OVER w AS d2,
-   b_40_to_59 - LAG(b_40_to_59) OVER w AS d3,
-   b_60_to_79 - LAG(b_60_to_79) OVER w AS d4,
-   b_80_to_100 - LAG(b_80_to_100) OVER w AS d5
+   b_01_to_19_estimated_seconds - LAG(b_01_to_19_estimated_seconds) OVER w AS d1,
+   b_20_to_39_estimated_seconds - LAG(b_20_to_39_estimated_seconds) OVER w AS d2,
+   b_40_to_59_estimated_seconds - LAG(b_40_to_59_estimated_seconds) OVER w AS d3,
+   b_60_to_79_estimated_seconds - LAG(b_60_to_79_estimated_seconds) OVER w AS d4,
+   b_80_to_100_estimated_seconds - LAG(b_80_to_100_estimated_seconds) OVER w AS d5
  FROM histogram_below_min_iops_percentages
  WHERE cluster = 'prod' AND id = 1 AND $__timeFilter(time)
  WINDOW w AS (PARTITION BY cluster, id, name ORDER BY time)
 )
 SELECT time, name,
- CASE WHEN d1 >= 0 THEN d1 / 2.0 END AS seconds_at_01_to_19_pct,
- CASE WHEN d2 >= 0 THEN d2 / 2.0 END AS seconds_at_20_to_39_pct,
- CASE WHEN d3 >= 0 THEN d3 / 2.0 END AS seconds_at_40_to_59_pct,
- CASE WHEN d4 >= 0 THEN d4 / 2.0 END AS seconds_at_60_to_79_pct,
- CASE WHEN d5 >= 0 THEN d5 / 2.0 END AS seconds_at_80_to_100_pct
+ CASE WHEN d1 >= 0 THEN d1 END AS seconds_at_01_to_19_pct,
+ CASE WHEN d2 >= 0 THEN d2 END AS seconds_at_20_to_39_pct,
+ CASE WHEN d3 >= 0 THEN d3 END AS seconds_at_40_to_59_pct,
+ CASE WHEN d4 >= 0 THEN d4 END AS seconds_at_60_to_79_pct,
+ CASE WHEN d5 >= 0 THEN d5 END AS seconds_at_80_to_100_pct
 FROM deltas
 ORDER BY time
 ```
@@ -1058,11 +1055,11 @@ ORDER BY time
 InfluxQL:
 
 ```sql
-SELECT NON_NEGATIVE_DIFFERENCE("b_01_to_19") / 2.0 AS "seconds_at_01_to_19_pct",
-      NON_NEGATIVE_DIFFERENCE("b_20_to_39") / 2.0 AS "seconds_at_20_to_39_pct",
-      NON_NEGATIVE_DIFFERENCE("b_40_to_59") / 2.0 AS "seconds_at_40_to_59_pct",
-      NON_NEGATIVE_DIFFERENCE("b_60_to_79") / 2.0 AS "seconds_at_60_to_79_pct",
-      NON_NEGATIVE_DIFFERENCE("b_80_to_100") / 2.0 AS "seconds_at_80_to_100_pct"
+SELECT NON_NEGATIVE_DIFFERENCE("b_01_to_19_estimated_seconds") AS "seconds_at_01_to_19_pct",
+      NON_NEGATIVE_DIFFERENCE("b_20_to_39_estimated_seconds") AS "seconds_at_20_to_39_pct",
+      NON_NEGATIVE_DIFFERENCE("b_40_to_59_estimated_seconds") AS "seconds_at_40_to_59_pct",
+      NON_NEGATIVE_DIFFERENCE("b_60_to_79_estimated_seconds") AS "seconds_at_60_to_79_pct",
+      NON_NEGATIVE_DIFFERENCE("b_80_to_100_estimated_seconds") AS "seconds_at_80_to_100_pct"
 FROM "histogram_below_min_iops_percentages"
 WHERE "cluster" = 'prod' AND "id"::field = 1 AND $timeFilter
 GROUP BY "cluster", "name"
@@ -1074,18 +1071,15 @@ time boundary.
 
 #### Schedules (`schedules`)
 
-This "table" extracts a subset of information from `ListSchedules` responses.
-
-In InfluxDB initial implementation collects the following.
+SFC writes snapshot schedules from `ListSchedules` on the low-frequency
+collection interval (one hour by default), even if they have never run.
 
 Tags:
 
 - cluster
-- schedule_id
 - schedule_type
-
-Fields:
-
+- schedule_name
+- snapshot_name
 - enable_remote_replication
 - enable_serial_creation
 - has_error
@@ -1093,18 +1087,20 @@ Fields:
 - paused
 - recurring
 - run_next_interval
-- schedule_name
-- snapshot_name
+- volume_count
 
-My guess is schedules don't change often, so the cost of having this information is low. It may not be very useful, but at least it allows users to view the details of their data protection without asking the administrator.
+The numeric field is `schedule_id`. Optional tags are omitted when unavailable.
+`last_run_status` is omitted before the first run, even if SolidFire reports
+`Success`; once SolidFire reports a run timestamp and a status, `1` means
+success and `0` means any other reported status.
 
 #### Snapshots (`snapshots`)
 
-The main problem with snapshots is this: imagine a small cluster with 4 nodes and 400 volumes per node, each with 32 snapshots. That's up to 51,200 entries per each collection run.
+The main problem with the snapshots metrics is this: imagine a small cluster with 4 nodes and 400 volumes per node, each with 32 snapshots. That's up to 51,200 entries per each collection run.
 
 Then there are other problems (such as which of the many details to keep and how, etc.).
 
-I've tried many ways but couldn't easily create anything useful with these, no matter how I rearranged tags and fields. The initial implementation:
+I've tried many ways but couldn't easily create anything useful with these, no matter how I rearranged tags and fields. Initial implementation:
 
 Fields:
 
@@ -1173,6 +1169,8 @@ SELECT distinct("volume_id") FROM "snapshots"
 
 Volume properties show delay of async replication and whether snapshot has been replicated to the remote site, so if you want to monitor the progress or state, look at Volumes.
 
+**NOTE:** because of the impracticality of snapshot collection, `snapshots` was removed in v2.1.0. If you want to collect snapshots details, it is more productive to forward SolidFire syslog to Elastic or similar system. You can find the function in SFC v2.1.0 if you need it.
+
 #### Snapshot groups (`snapshot_groups`)
 
 Snapshot groups contain a digested subset of the API response because a lot of information in it isn't very suitable for visualization and bloats the database.
@@ -1192,421 +1190,31 @@ time                 cluster create_time enable_remote_replication expiration_ti
 2024-07-04T10:02:53Z PROD    1720022400  1                         90000           133             133               group-sql-snapshot 3       1                 1
 ```
 
+**NOTE:** because of the impracticality of snapshot collection, `snapshots_groups` was removed, although the function is still in sfc/sfc.py as of v2.4.1 (I forgot to remove it when I removed `snapshot` in v2.1.0). If you want to collect snapshot group details, it is more productive to forward SolidFire syslog to Elastic or similar system.
+
 ## List of Influx tables in SFC
 
-- Quite a few camel-cased keys that should be changed, but this is how it is now.
+- There are camel-cased keys that should be changed, but this is how it is now.
 - Some tables may not be shown here due to certain features not being used (e.g. replication, (snapshot) schedules). You may find them in sfc.py or list the tables by yourself if they get populated by your SFC instance that uses them.
-- [SCHEMA](../SCHEMA.md) has a more compact list
-
-### Table: account_efficiency
-
-Query: SHOW FIELD KEYS FROM account_efficiency
-
-```raw
-+--------------------+--------------------+-----------+
-| iox::measurement   | fieldKey           | fieldType |
-+--------------------+--------------------+-----------+
-| account_efficiency | compression        | float     |
-| account_efficiency | deduplication      | float     |
-| account_efficiency | storage_efficiency | float     |
-| account_efficiency | thin_provisioning  | float     |
-+--------------------+--------------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM account_efficiency
-
-```raw
-+--------------------+---------+
-| iox::measurement   | tagKey  |
-+--------------------+---------+
-| account_efficiency | cluster |
-| account_efficiency | id      |
-| account_efficiency | name    |
-+--------------------+---------+
-
-```
-
-### Table: accounts
-
-Query: SHOW FIELD KEYS FROM accounts
-
-```raw
-+------------------+--------------+-----------+
-| iox::measurement | fieldKey     | fieldType |
-+------------------+--------------+-----------+
-| accounts         | active       | integer   |
-| accounts         | volume_count | integer   |
-+------------------+--------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM accounts
-
-```raw
-+------------------+---------+
-| iox::measurement | tagKey  |
-+------------------+---------+
-| accounts         | cluster |
-| accounts         | id      |
-| accounts         | name    |
-+------------------+---------+
-
-```
-
-### Table: cluster_capacity
-
-Query: SHOW FIELD KEYS FROM cluster_capacity
-
-```raw
-+------------------+----------------------------------+-----------+
-| iox::measurement | fieldKey                         | fieldType |
-+------------------+----------------------------------+-----------+
-| cluster_capacity | active_block_space               | integer   |
-| cluster_capacity | active_sessions                  | integer   |
-| cluster_capacity | average_iops                     | integer   |
-| cluster_capacity | cluster_recent_io_size           | integer   |
-| cluster_capacity | compressioN_factor               | float     |
-| cluster_capacity | current_iops                     | integer   |
-| cluster_capacity | dedupe_factor                    | float     |
-| cluster_capacity | max_iops                         | integer   |
-| cluster_capacity | max_overprovisionable_space      | integer   |
-| cluster_capacity | max_provisioned_space            | integer   |
-| cluster_capacity | max_used_metadata_space          | integer   |
-| cluster_capacity | max_used_space                   | integer   |
-| cluster_capacity | non_zero_blocks                  | integer   |
-| cluster_capacity | peak_active_sessions             | integer   |
-| cluster_capacity | peak_iops                        | integer   |
-| cluster_capacity | provisioned_space                | integer   |
-| cluster_capacity | snapshot_non_zero_blocks         | integer   |
-| cluster_capacity | storage_efficiency               | float     |
-| cluster_capacity | thin_factor                      | float     |
-| cluster_capacity | total_ops                        | integer   |
-| cluster_capacity | unique_block_space               | integer   |
-| cluster_capacity | unique_blocks                    | integer   |
-| cluster_capacity | used_block_space                 | integer   |
-| cluster_capacity | used_metadata_space_in_snapshots | integer   |
-| cluster_capacity | used_space                       | integer   |
-| cluster_capacity | zero_blocks                      | integer   |
-+------------------+----------------------------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM cluster_capacity
-
-```raw
-+------------------+--------+
-| iox::measurement | tagKey |
-+------------------+--------+
-| cluster_capacity | name   |
-+------------------+--------+
-
-```
-
-### Table: cluster_faults
-
-Query: SHOW FIELD KEYS FROM cluster_faults
-
-```raw
-+------------------+---------------+-----------+
-| iox::measurement | fieldKey      | fieldType |
-+------------------+---------------+-----------+
-| cluster_faults   | bestPractices | integer   |
-| cluster_faults   | critical      | integer   |
-| cluster_faults   | error         | integer   |
-| cluster_faults   | warning       | integer   |
-+------------------+---------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM cluster_faults
-
-```raw
-+------------------+---------+
-| iox::measurement | tagKey  |
-+------------------+---------+
-| cluster_faults   | cluster |
-| cluster_faults   | total   |
-+------------------+---------+
-
-```
-
-### Table: cluster_performance
-
-Query: SHOW FIELD KEYS FROM cluster_performance
-
-```raw
-+---------------------+-------------------------+-----------+
-| iox::measurement    | fieldKey                | fieldType |
-+---------------------+-------------------------+-----------+
-| cluster_performance | actual_iops             | integer   |
-| cluster_performance | average_iops            | integer   |
-| cluster_performance | client_queue_depth      | integer   |
-| cluster_performance | cluster_utilization     | float     |
-| cluster_performance | latency_usec            | integer   |
-| cluster_performance | normalized_iops         | integer   |
-| cluster_performance | read_bytes_last_sample  | integer   |
-| cluster_performance | read_latency_usec       | integer   |
-| cluster_performance | read_ops_last_sample    | integer   |
-| cluster_performance | write_bytes_last_sample | integer   |
-| cluster_performance | write_latency_usec      | integer   |
-| cluster_performance | write_ops_last_sample   | integer   |
-+---------------------+-------------------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM cluster_performance
-
-```raw
-+---------------------+--------+
-| iox::measurement    | tagKey |
-+---------------------+--------+
-| cluster_performance | name   |
-+---------------------+--------+
-
-```
-
-### Table: cluster_version
-
-Query: SHOW FIELD KEYS FROM cluster_version
-
-```raw
-+------------------+-------------+-----------+
-| iox::measurement | fieldKey    | fieldType |
-+------------------+-------------+-----------+
-| cluster_version  | api_version | float     |
-+------------------+-------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM cluster_version
-
-```raw
-+------------------+---------+
-| iox::measurement | tagKey  |
-+------------------+---------+
-| cluster_version  | name    |
-| cluster_version  | version |
-+------------------+---------+
-
-```
-
-### Table: drive_stats
-
-Query: SHOW FIELD KEYS FROM drive_stats
-
-```raw
-+------------------+----------------------+-----------+
-| iox::measurement | fieldKey             | fieldType |
-+------------------+----------------------+-----------+
-| drive_stats      | activeSessions       | integer   |
-| drive_stats      | iosInProgress        | integer   |
-| drive_stats      | lifeRemainingPercent | integer   |
-| drive_stats      | powerOnHours         | integer   |
-+------------------+----------------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM iscsi_sessions
-
-```raw
-+------------------+----------------------+
-| iox::measurement | tagKey               |
-+------------------+----------------------+
-| iscsi_sessions   | account_id           |
-| iscsi_sessions   | account_name         |
-| iscsi_sessions   | auth_method          |
-| iscsi_sessions   | chap_algorithm       |
-| iscsi_sessions   | chap_username        |
-| iscsi_sessions   | cluster              |
-| iscsi_sessions   | initiator_alias      |
-| iscsi_sessions   | initiator_id         |
-| iscsi_sessions   | initiator_ip         |
-| iscsi_sessions   | initiator_name       |
-| iscsi_sessions   | initiator_session_id |
-| iscsi_sessions   | node_id              |
-| iscsi_sessions   | target_ip            |
-| iscsi_sessions   | target_name          |
-| iscsi_sessions   | virtual_network_id   |
-| iscsi_sessions   | volume_id            |
-+------------------+----------------------+
-
-```
-
-Query: SHOW TAG KEYS FROM drive_stats
-
-```raw
-+------------------+---------+
-| iox::measurement | tagKey  |
-+------------------+---------+
-| drive_stats      | cluster |
-| drive_stats      | id      |
-+------------------+---------+
-
-```
-
-### Table: node_performance
-
-Query: SHOW FIELD KEYS FROM node_performance
-
-```raw
-+------------------+-----------------------------+-----------+
-| iox::measurement | fieldKey                    | fieldType |
-+------------------+-----------------------------+-----------+
-| node_performance | cpu                         | integer   |
-| node_performance | network_utilization_cluster | integer   |
-| node_performance | network_utilization_storage | integer   |
-+------------------+-----------------------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM node_performance
-
-```raw
-+------------------+---------+
-| iox::measurement | tagKey  |
-+------------------+---------+
-| node_performance | cluster |
-| node_performance | id      |
-+------------------+---------+
-
-```
-
-### Table: volume_efficiency
-
-Query: SHOW FIELD KEYS FROM volume_efficiency
-
-```raw
-+-------------------+--------------------+-----------+
-| iox::measurement  | fieldKey           | fieldType |
-+-------------------+--------------------+-----------+
-| volume_efficiency | compression        | float     |
-| volume_efficiency | deduplication      | float     |
-| volume_efficiency | storage_efficiency | float     |
-| volume_efficiency | thin_provisioning  | float     |
-+-------------------+--------------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM volume_efficiency
-
-```raw
-+-------------------+---------+
-| iox::measurement  | tagKey  |
-+-------------------+---------+
-| volume_efficiency | cluster |
-| volume_efficiency | id      |
-| volume_efficiency | name    |
-+-------------------+---------+
-
-```
-
-### Table: volume_performance
-
-Query: SHOW FIELD KEYS FROM volume_performance
-
-```raw
-+--------------------+-------------------------+-----------+
-| iox::measurement   | fieldKey                | fieldType |
-+--------------------+-------------------------+-----------+
-| volume_performance | actual_iops             | integer   |
-| volume_performance | async_delay             | integer   |
-| volume_performance | average_io_size         | integer   |
-| volume_performance | burst_io_credit         | integer   |
-| volume_performance | client_queue_depth      | integer   |
-| volume_performance | latency_usec            | integer   |
-| volume_performance | non_zero_blocks         | integer   |
-| volume_performance | normalized_iops         | integer   |
-| volume_performance | read_bytes              | integer   |
-| volume_performance | read_bytes_last_sample  | integer   |
-| volume_performance | read_latency_usec       | integer   |
-| volume_performance | read_ops_last_sample    | integer   |
-| volume_performance | throttle                | float     |
-| volume_performance | volume_size             | integer   |
-| volume_performance | volume_utilization      | float     |
-| volume_performance | write_bytes             | integer   |
-| volume_performance | write_bytes_last_sample | integer   |
-| volume_performance | write_latency_usec      | integer   |
-| volume_performance | write_ops_last_sample   | integer   |
-| volume_performance | zero_blocks             | integer   |
-+--------------------+-------------------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM volume_performance
-
-```raw
-+--------------------+---------+
-| iox::measurement   | tagKey  |
-+--------------------+---------+
-| volume_performance | cluster |
-| volume_performance | id      |
-| volume_performance | name    |
-+--------------------+---------+
-```
-
-### Table: volumes
-
-Query: SHOW FIELD KEYS FROM volumes
-
-```raw
-+------------------+-------------------------------+-----------+
-| iox::measurement | fieldKey                      | fieldType |
-+------------------+-------------------------------+-----------+
-| volumes          | block_size                    | integer   |
-| volumes          | fifo_size                     | integer   |
-| volumes          | min_fifo_size                 | integer   |
-| volumes          | qos_policy_id                 | integer   |
-| volumes          | remote_replication_mode       | integer   |
-| volumes          | remote_replication_snap_state | integer   |
-| volumes          | remote_replication_state      | integer   |
-| volumes          | total_size                    | integer   |
-| volumes          | va_docker_name                | string    |
-| volumes          | va_fstype                     | string    |
-| volumes          | va_provisioning               | string    |
-| volumes          | va_trident_backend_uuid       | string    |
-| volumes          | va_trident_platform           | string    |
-| volumes          | va_trident_platform_version   | string    |
-| volumes          | va_trident_plugin             | string    |
-| volumes          | va_trident_version            | string    |
-+------------------+-------------------------------+-----------+
-
-```
-
-Query: SHOW TAG KEYS FROM volumes
-
-```raw
-+------------------+--------------------+
-| iox::measurement | tagKey             |
-+------------------+--------------------+
-| volumes          | access             |
-| volumes          | account_id         |
-| volumes          | cluster            |
-| volumes          | cluster_pair_id    |
-| volumes          | enable_512e        |
-| volumes          | id                 |
-| volumes          | name               |
-| volumes          | remote_volume_id   |
-| volumes          | remote_volume_name |
-| volumes          | scsi_naa_dev_id    |
-| volumes          | vol_cg_group_id    |
-| volumes          | volume_pair_uuid   |
-+------------------+--------------------+
-
-```
-
-### Table: qos_policies
-
-Query (SQL): SELECT cluster,qos_policy_id,qos_policy_name,qos_policy_qos_min_iops FROM qos_policies
-
-```raw
-+---------+---------------+-----------------+-------------------------+
-| cluster | qos_policy_id | qos_policy_name | qos_policy_qos_min_iops |
-+---------+---------------+-----------------+-------------------------+
-| prod    | 1             | bronze          | 50                      |
-| prod    | 2             | gold            | 100                     |
-+---------+---------------+-----------------+-------------------------+
-
-Query (InfluxQL): SHOW FIELD KEYS FROM qos_policies
-
-```
+- [SCHEMA](../SCHEMA.md) has a more complete list. This is for a single cluster with `--experimental` (Volume QoS Histograms) enable,d but without any replication relationships
+
+- account_efficiency
+- accounts
+- cluster_capacity
+- cluster_faults
+- cluster_performance
+- cluster_version
+- drive_stats
+- histogram_below_min_iops_percentages
+- histogram_min_to_max_iops_percentages
+- histogram_read_block_sizes
+- histogram_target_utilization_percentage
+- histogram_throttle_percentages
+- histogram_write_block_sizes
+- iscsi_sessions
+- node_performance
+- qos_policies
+- schedules
+- volume_efficiency
+- volume_performance
+- volumes

@@ -25,13 +25,14 @@ import base64
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from contextvars import ContextVar
 import datetime
-from getpass import getpass
+from getpass import GetPassWarning, getpass
 import hashlib
 import logging
 import logging.handlers
 from logging.handlers import RotatingFileHandler
 from logging.handlers import QueueHandler
 import json
+import math
 import os
 import random
 import re
@@ -46,7 +47,7 @@ os.environ["PYTHONWARNINGS"] = "default"
 
 # =============== default vars ================================================
 
-VERSION = '2.4.0'
+VERSION = '2.4.1'
 
 # Create reporting-only admin user with read-only access to the SolidFire API.
 # Modify these five variables to match your environment if you want hardcoded
@@ -73,6 +74,7 @@ INT_HI_FREQ = 60
 INT_MED_FREQ = 600
 INT_LO_FREQ = 3600
 INT_EXPERIMENTAL_FREQ = 600
+QOS_HISTOGRAM_SAMPLE_SECONDS = 0.5
 
 # Check the source code below to see what this does (submits volume metrics in batches)
 CHUNK_SIZE = 24
@@ -1122,9 +1124,11 @@ async def qos_histogram_processor(hg, **kwargs):
             escape_influx_tag(CLUSTER_NAME) + ",name=" + escape_influx_tag(vol_id_name[1]) + " "
         kv_pair = ''
         for orig_bucket_name, sfc_bucket_name in bucket_tuple:
-            kv_pair = kv_pair + sfc_bucket_name + '=' + \
-                str(hg['histograms'][histogram_type]
-                    [orig_bucket_name]) + 'i' + ','
+            count = hg['histograms'][histogram_type][orig_bucket_name]
+            kv_pair += f'{sfc_bucket_name}={count}i,'
+            if histogram_type.endswith('Percentages'):
+                estimated_seconds = count * args.qos_histogram_sample_seconds
+                kv_pair += f'{sfc_bucket_name}_estimated_seconds={estimated_seconds},'
         volume_kvs_string = volume_kvs_string + kv_pair + \
             'id=' + str(vol_id_name[0]) + 'i' + '\n'
         volume_kvs_string = volume_kvs_string[:-1]
@@ -1579,127 +1583,47 @@ async def schedules(session, auth):
     if args.loglevel == 'DEBUG':
         logging.debug("Processing schedules:\n" + str(result))
 
-    payload = ''
-    payload_header = "schedules,cluster=" + CLUSTER_NAME + ","
+    rows = []
     for schedule in result:
-        if schedule['scheduleType'] == 'Snapshot':
-            # NOTE: `volumeID` appears if for single-volume snapshot schedules while `volumes` appears in multi-volume (group) snapshot schedules!
-            # NOTE: Because of that 'volumeID' and 'volumes' are dropped and
-            # `volume_count` is used instead
-            schedule_fields = [('scheduleID', 'schedule_id')]
-            schedule_tags = [
-                ('enableRemoteReplication',
-                 'enable_remote_replication'),
-                ('enableSerialCreation',
-                 'enable_serial_creation'),
-                ('hasError',
-                 'has_error'),
-                ('lastRunStatus',
-                 'last_run_status'),
-                ('scheduleName',
-                 'schedule_name'),
-                ('name',
-                 'snapshot_name'),
-                ('paused',
-                 'paused'),
-                ('recurring',
-                 'recurring'),
-                ('runNextInterval',
-                 'run_next_interval'),
-                ('scheduleType',
-                 'schedule_type'),
-                ('volume_count',
-                 'volume_count')]
-            if 'scheduleInfo' in schedule:
-                for k in ['enableRemoteReplication', 'enableSerialCreation']:
-                    if k in schedule['scheduleInfo']:
-                        if schedule['scheduleInfo'][k]:
-                            schedule['scheduleInfo'][k] = 1
-                        else:
-                            # NOTE: set to 0 if not True to avoid having to
-                            # check for None
-                            schedule['scheduleInfo'][k] = 0
-                    else:
-                        # NOTE: pop the key from schedule_tags and
-                        # schedule_fields as we don't need it
-                        for l in [schedule_tags, schedule_fields]:
-                            p = next(
-                                (i for i, t in enumerate(l) if t[0] == k), None)
-                            if p is not None:
-                                l.pop(p)
-                    # NOTE: deal with `volumes` vs `volumeID` stuff
-                    if 'volumes' in schedule['scheduleInfo'] or 'volumeID' in schedule['scheduleInfo']:
-                        if 'volumes' in schedule['scheduleInfo']:
-                            # NOTE: volumes aren't kept because there may be
-                            # hundreds in this list
-                            schedule['volume_count'] = len(
-                                schedule['scheduleInfo']['volumes'])
-                            schedule['scheduleInfo'].pop('volumes')
-                        elif 'volumeID' in schedule['scheduleInfo']:
-                            schedule['volume_count'] = 1
-                            schedule['scheduleInfo'].pop('volumeID')
-            for key in ['lastRunStatus']:
-                if key in schedule:
-                    if schedule[key] == 'Success':
-                        schedule[key] = 1
-                    else:
-                        schedule[key] = 0
-                else:
-                    if args.loglevel == 'DEBUG':
-                        logging.debug(
-                            "Key >> " + str(key) + " << not in schedule keys")
-            for key in ['hasError', 'paused', 'recurring', 'runNextInterval']:
-                if schedule[key]:
-                    schedule[key] = 1
-                else:
-                    schedule[key] = 0
-            # NOTE: process tags
-            tags = ''
-            for tag in schedule_tags[0:-1]:
-                tag_key = tag[1]
-                if tag[0] in schedule:
-                    tag_val = schedule[tag[0]]
-                tags = tags + tag_key + "=" + str(tag_val) + ","
-            for tag in schedule_tags[-1:]:
-                tag_key = tag[1]
-                tag_val = schedule[tag[0]]
-                tags = tags + tag_key + "=" + str(tag_val) + ""
-            fields = ' '
-            for field in schedule_fields:
-                field_val = None  # Ensure field_val is always initialized
-                if field[0] in schedule:
-                    field_val = schedule[field[0]]
-                    if isinstance(field_val, str):
-                        field_val = "\"" + str(field_val) + "\""
-                elif 'scheduleInfo' in schedule and schedule['scheduleInfo'] is not None and schedule['scheduleInfo'] != {}:
-                    try:
-                        if field[0] in schedule['scheduleInfo'].keys():
-                            field_val = schedule['scheduleInfo'][field[0]]
-                            if isinstance(field_val, str):
-                                field_val = "\"" + str(field_val) + "\""
-                        else:
-                            if field[0] == 'name' and 'name' not in schedule['scheduleInfo']:
-                                schedule['scheduleInfo']['name'] = "auto-by-SolidFire"
-                                field_val = schedule['scheduleInfo']['name']
-                                if isinstance(field_val, str):
-                                    field_val = "\"" + str(field_val) + "\""
-                    except BaseException:
-                        field_val = None
-                else:
-                    if args.loglevel == 'DEBUG':
-                        logging.debug("Field not in schedule or scheduleINFO: " +
-                                      str(field[0]) + " is type: " + str(type(field_val)))
-                    field_val = None
-                if next((i for i, t in enumerate(schedule_fields)
-                        if t[0] == field[0]), None) == len(schedule_fields) - 1:
-                    fields = fields + field[1] + "=" + str(field_val) + " "
-                else:
-                    fields = fields + field[1] + "=" + str(field_val) + ","
-            snapshot_payload = payload_header + tags + fields + "\n"
-            payload = payload + snapshot_payload
-        else:
+        if schedule['scheduleType'] != 'Snapshot':
             logging.info("Unsupported schedule type observed.")
+            continue
 
+        info = schedule.get('scheduleInfo') or {}
+        tags = {
+            'cluster': CLUSTER_NAME,
+            'schedule_type': schedule['scheduleType'],
+            'schedule_name': schedule.get('scheduleName'),
+            'snapshot_name': info.get('name'),
+        }
+        for source, keys in (
+            (schedule, [('hasError', 'has_error'), ('paused', 'paused'),
+                        ('recurring', 'recurring'), ('runNextInterval', 'run_next_interval')]),
+            (info, [('enableRemoteReplication', 'enable_remote_replication'),
+                    ('enableSerialCreation', 'enable_serial_creation')]),
+        ):
+            for api_key, tag in keys:
+                value = source.get(api_key)
+                if value is not None:
+                    tags[tag] = int(bool(value))
+
+        # SolidFire can report "Success" before a schedule has ever run.
+        last_run_status = schedule.get('lastRunStatus')
+        if schedule.get('lastRunTimeStarted') and last_run_status:
+            tags['last_run_status'] = int(last_run_status == 'Success')
+
+        if info.get('volumes') is not None:
+            tags['volume_count'] = len(info['volumes'])
+        elif info.get('volumeID') is not None:
+            tags['volume_count'] = 1
+
+        tag_set = ','.join(
+            f'{key}={escape_influx_tag(value)}'
+            for key, value in tags.items() if value is not None and value != ''
+        )
+        rows.append(f"schedules,{tag_set} schedule_id={schedule['scheduleID']}")
+
+    payload = '\n'.join(rows)
     time_taken = max(0.0, round(time.time() - time_start, 3))
     if args.loglevel == 'DEBUG':
         logging.debug("Schedules:\n" + str(payload))
@@ -2299,6 +2223,38 @@ async def run_all_sf_tasks(auth):
         await asyncio.gather(*bg_tasks)
 
 
+def _qos_histogram_sample_seconds(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError('must be a positive, finite number of seconds')
+    return seconds
+
+
+def _resolve_solidfire_credentials(parser, config):
+    missing = [
+        (key, env_var) for key, env_var in (
+            ('username', 'SF_USERNAME'),
+            ('password', 'SF_PASSWORD'),
+        ) if not getattr(config, key)
+    ]
+    if not missing:
+        return
+    if not sys.stdin.isatty():
+        options = '; '.join(f'--{key} or {env_var}' for key, env_var in missing)
+        parser.error(f'missing SolidFire credentials; supply {options} or run with an interactive terminal.')
+
+    for key, env_var in missing:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', GetPassWarning)
+                value = getpass(f'Enter the {key} for SolidFire cluster: ')
+        except (EOFError, GetPassWarning):
+            parser.error(f'could not read SolidFire {key} securely; supply --{key} or {env_var}.')
+        if not value:
+            parser.error(f'missing SolidFire {key}; supply --{key} or {env_var}.')
+        setattr(config, key, value)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(
         prog="sfc.py",
@@ -2316,7 +2272,7 @@ if __name__ == '__main__':
         default=os.environ.get(
             'SF_USERNAME',
             ''),
-        help='username for SolidFire array. Default: SF_USERNAME')
+        help='username for SolidFire array. Default: SF_USERNAME; prompts if missing on an interactive terminal.')
     parser.add_argument(
         '-p',
         '--password',
@@ -2325,7 +2281,7 @@ if __name__ == '__main__':
         default=os.environ.get(
             'SF_PASSWORD',
             ''),
-        help='password for admin account on SolidFire cluster. Default: SF_PASSWORD or, if empty, prompt to provide it.')
+        help='password for SolidFire array. Default: SF_PASSWORD; prompts if missing on an interactive terminal.')
     parser.add_argument('-ih', '--influxdb-host', nargs='?', const=1, type=str,
                         default=os.environ.get('INFLUX_HOST', INFLUX_HOST),
                         required=False, help='host IP or name of InfluxDB. Default: ' + INFLUX_HOST)
@@ -2412,6 +2368,13 @@ if __name__ == '__main__':
         action='store_true',
         required=False,
         help='Enable experimental volume QoS histogram collection every 600 seconds. Disabled by default.')
+    parser.add_argument(
+        '--qos-histogram-sample-seconds',
+        type=_qos_histogram_sample_seconds,
+        default=QOS_HISTOGRAM_SAMPLE_SECONDS,
+        metavar='SECONDS',
+        help='Assumed SolidFire sample duration for QoS histogram estimates (default: %(default)s). '
+             'Does not change the collection interval.')
     parser.add_argument('-ll', '--loglevel', nargs='?', const=1, type=str, default='INFO', required=False, choices=(
         'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'), help='log level for console output. Default: INFO')
     parser.add_argument('-lf', '--logfile', nargs='?', const=1, type=str, default=None,
@@ -2438,6 +2401,8 @@ if __name__ == '__main__':
         print("SFC Version: " + VERSION)
         sys.exit(0)
 
+    _resolve_solidfire_credentials(parser, args)
+
     FORMAT = '%(asctime)-15s - %(levelname)s - %(funcName)s - %(lineno)d - %(message)s'
     if args.logfile:
         logging.basicConfig(filename=args.logfile, level=args.loglevel,
@@ -2458,13 +2423,6 @@ if __name__ == '__main__':
     logging.getLogger("asyncio").setLevel(level=args.loglevel)
     logging.getLogger('apscheduler').setLevel(level=args.loglevel)
     logging.getLogger('aiohttp').setLevel(level=args.loglevel)
-
-    if args.username == '' or args.username is None:
-        args.username = getpass("Enter the username for SolidFire cluster: ")
-
-    if args.password == '' or args.password is None:
-        args.password = getpass(
-            "Enter the password for SolidFire cluster (not logged): ")
 
     if args.frequency_high is None:
         args.frequency_high = INT_HI_FREQ

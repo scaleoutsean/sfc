@@ -75,7 +75,7 @@ If using existing InfluxDB, ask the admin for access to a new `sfc` database. By
 Then download, install and run SFC with a **tagged release** (e.g. v1.2.3):
 
 ```sh
-git clone -b v2.4.0 https://github.com/scaleoutsean/sfc/
+git clone -b v2.4.1 https://github.com/scaleoutsean/sfc/
 cd sfc/sfc
 
 cp .env.example .env 
@@ -118,8 +118,13 @@ SFC verifies SolidFire TLS certificates by default. As a temporary workaround on
 Pre-built containers **will not work** by default if your SolidFire and InfluxDB don't have valid public TLS certificates or don't load them when they run. In such cases this below cannot work unless you build the containers yourself and include at least your CA into container image.
 
 ```sh
-docker run --name=sfc docker.io/scaleoutsean/sfc:v2.4.0 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
+docker run --name=sfc ghcr.io/scaleoutsean/sfc/sfc:v2.4.1 --mvip 192.168.1.30 -u monitor -p ********** -ih 192.168.1.146 -ip 8181 -it ${YOUR-INFLUXDB-API-TOKEN} -id sfc
 ```
+
+For unattended runs, pass `SF_USERNAME` and `SF_PASSWORD` with Docker's
+`--env-file` option before the image name. To enter missing credentials
+interactively, add Docker's `-it` before the image name (not to be confused
+with SFC's `-it` token option after the image name).
 
 For the entire stack (InfluxDB, SFC, etc.), prepare `.env` file and certificates:
 
@@ -231,9 +236,9 @@ options:
   -h, --help            show this help message and exit
   -m, --mvip [MVIP]     MVIP or FQDN of SolidFire cluster. Default: SF_MVIP environment variable or 192.168.1.34
   -u, --username USERNAME
-                        username for SolidFire array. Default: SF_USERNAME
+                        username for SolidFire array. Default: SF_USERNAME; prompts if missing on an interactive terminal.
   -p, --password PASSWORD
-                        password for admin account on SolidFire cluster. Default: SF_PASSWORD or, if empty, prompt to provide it.
+                        password for SolidFire array. Default: SF_PASSWORD; prompts if missing on an interactive terminal.
   -ih, --influxdb-host [INFLUXDB_HOST]
                         host IP or name of InfluxDB. Default: 192.168.1.169
   -ip, --influxdb-port [INFLUXDB_PORT]
@@ -261,7 +266,8 @@ options:
 
 ```
 
-You can also try this, which should load `SF_USERNAME` and `SF_PASSWORD` from environment variables or prompt you to provide them:
+You can also try this. SFC reads `SF_USERNAME` and `SF_PASSWORD` from the
+environment or prompts for missing credentials if run in a terminal:
 
 ```sh
 ./sfc.py --mvip 192.168.1.30 -ih 192.168.1.146 -it ${API_TOKEN} -ip 8181 -id sfc

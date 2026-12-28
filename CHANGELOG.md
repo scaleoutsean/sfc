@@ -1,6 +1,7 @@
 # Change Log
 
 - [Change Log](#change-log)
+  - [Changes in v2.4.1](#changes-in-v241)
   - [Changes in v2.4.0](#changes-in-v240)
   - [Changes in v2.3.4](#changes-in-v234)
   - [Changes in v2.3.3](#changes-in-v233)
@@ -30,11 +31,18 @@
   - [Changes in .v2](#changes-in-v2)
   - [Changes in .v1](#changes-in-v1)
 
+## Changes in v2.4.1
+
+- Add `*_estimated_seconds` to QoS percentage histograms so that InfluxDB and Grafana users do not have to divide counts by two (given that those are counts taken in 500ms intervals)
+- Fix schedule collection function to correctly recognize snapshot schedules and write them to InfluxDB
+- Update docs to clarify snapshots are not collected (the docs already explain why) since v2.10
+- Fix sfc.py to exit cleanly if SFC container is started non-interactively and without a password
+
 ## Changes in v2.4.0
 
 - Document QoS Histogram behavior in `docs`
 - Properly enable QoS histograms with `-ex|--experimental`
-- Fix minor bug where overlapping collection that started before ongoing was done would "inherit" timestamp of the one that started before it
+- Fix minor bug where overlapping collection that started before ongoing was done would "inherit" timestamp of the one that started before it. Fix TLS certificate loading in SFC.
 
 ## Changes in v2.3.4
 

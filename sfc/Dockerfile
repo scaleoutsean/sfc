@@ -62,5 +62,5 @@ ENTRYPOINT [ "python" , "/home/sfcuser/sfc.py" ]
 # ADD my-cert.pem /usr/local/share/ca-certificates/my-cert.crt
 # RUN cat /usr/local/share/ca-certificates/my-cert.crt >> /etc/ssl/certs/ca-certificates.crt 
 
-# How to run SFC from your Docker container: 
-# docker run --name=sfc sfc:v2.2.3 -h
+# How to run SFC from your Docker container:
+# docker run --name=sfcdfasdfadfas ghcr.io/scaleoutsean/sfc/sfc:v2.3.4 -h

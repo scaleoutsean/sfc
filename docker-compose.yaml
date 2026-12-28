@@ -35,6 +35,8 @@ services:
 
   sfc:
     image: sfc/sfc:latest
+    # use latest non-beta release; :latest may be a moving target
+    # image: ghcr.io/scaleoutsean/sfc/sfc:v2.4.1
     build:
       context: ./sfc
       dockerfile: Dockerfile

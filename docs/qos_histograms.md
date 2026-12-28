@@ -49,15 +49,27 @@ do not distinguish which rate the QoS buckets use for larger requests.
 
 ## From counts to dashboard values
 
-- **Estimated seconds in a percentage bucket:** subtract consecutive counts
-  and divide the delta by two on a system with the observed 500 ms cadence.
-  For example, 41 new samples represent about 20.5 seconds.
+- **Estimated seconds in a percentage bucket:** subtract consecutive values
+  of the corresponding `_estimated_seconds` field (for example,
+  `b_60_to_79_estimated_seconds` on `histogram_below_min_iops_percentages`).
+  SFC writes a cumulative float next to each raw integer bucket in the four
+  percentage histograms. At the default cadence, 41 new samples increase
+  the field by 20.5 seconds. Older snapshots have only the raw fields;
+  for those, multiply the count delta by the assumed sample duration.
 - **Share of samples:** divide the bucket delta by the total sample delta for
   the same snapshots. Do not divide by two. Summing only the below-min buckets
   gives the distribution *among below-min samples*, not the share of all time.
   A full histogram such as throttle supplies an observed total that includes idle.
 - **I/O by block size:** the delta is an operation count. Do not divide by two.
-  For a rate, divide by elapsed seconds between snapshots.
+  These histograms have no `_estimated_seconds` fields. For a rate, divide by
+  elapsed seconds between snapshots.
+
+SFC assumes 0.5 seconds per sample, based on the observation above. If you
+measure a different cadence on your cluster, set
+`--qos-histogram-sample-seconds SECONDS` alongside `--experimental`. This
+does not change the 600-second collection interval or rewrite existing data.
+Do not subtract estimates across a change in the configured cadence: both
+snapshots must use the same conversion factor.
 
 Keep each volume's counter history separate. Treat a negative delta as a
 discontinuity, not negative activity. We did not establish what resets the
